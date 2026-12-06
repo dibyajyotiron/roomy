@@ -10,14 +10,15 @@ enum ExtrasEngine {
 
     static func files(in roots: [String], minSize: Int64, ext: Set<String>? = nil, limit: Int = .max) -> [(String, Int64, UInt64, Date)] {
         var out: [(String, Int64, UInt64, Date)] = []
-        let keys: [URLResourceKey] = [.fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey, .contentModificationDateKey, .fileResourceIdentifierKey]
+        let keys: [URLResourceKey] = [.fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey, .contentModificationDateKey]
+        let keySet = Set(keys)
         for r in roots where Paths.isDir(r) {
             guard let e = FileManager.default.enumerator(at: URL(fileURLWithPath: Paths.expand(r)), includingPropertiesForKeys: keys,
                                                          options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { continue }
             for case let u as URL in e {
                 if skipDirs.contains(u.lastPathComponent) || skipSuffixes.contains(where: u.lastPathComponent.hasSuffix) { e.skipDescendants(); continue }
                 if let ext, !ext.contains(u.pathExtension.lowercased()) { continue }
-                guard let v = try? u.resourceValues(forKeys: Set(keys)), v.isRegularFile == true, v.isSymbolicLink != true,
+                guard let v = try? u.resourceValues(forKeys: keySet), v.isRegularFile == true, v.isSymbolicLink != true,
                       let s = v.fileSize, Int64(s) >= minSize else { continue }
                 var st = stat()
                 let ino = lstat(u.path, &st) == 0 ? UInt64(st.st_ino) : 0
@@ -37,12 +38,7 @@ enum ExtrasEngine {
             var uniq: [UInt64: (String, Date)] = [:]
             for f in cands { uniq[f.2] = uniq[f.2] ?? (f.0, f.3) }
             guard uniq.count > 1 else { continue }
-            let hashes = await withTaskGroup(of: (String, Date, String?).self) { g in
-                for (p, d) in uniq.values { g.addTask { (p, d, sha256(p)) } }
-                var r: [(String, Date, String?)] = []
-                for await x in g { r.append(x) }
-                return r
-            }
+            let hashes = await scanFiles(Array(uniq.values)) { (p, d) in (p, d, sha256(p)) }
             for (h, list) in Dictionary(grouping: hashes.filter { $0.2 != nil }, by: { $0.2! }) where list.count > 1 {
                 let sorted = list.sorted { $0.1 < $1.1 }
                 groups.append(DuplicateGroup(hash: String(h.prefix(12)), name: Paths.name(sorted[0].0), bytes: cands[0].1, files: sorted.map(\.0)))
@@ -69,12 +65,8 @@ enum ExtrasEngine {
     static func similarPhotos() async -> (checked: Int, groups: [PhotoGroup]) {
         let imgs = files(in: ["~/Pictures", "~/Desktop", "~/Downloads", "~/Documents"], minSize: 60_000,
                          ext: ["jpg", "jpeg", "png", "heic", "webp", "tiff"], limit: 800)
-        let hashed = await withTaskGroup(of: (String, UInt64?).self) { g in
-            for f in imgs { g.addTask { (f.0, aHash(f.0)) } }
-            var r: [(String, UInt64)] = []
-            for await (p, h) in g { if let h { r.append((p, h)) } }
-            return r.sorted { $0.0 < $1.0 }
-        }
+        let hashes = await scanFiles(imgs.map(\.0)) { path in aHash(path).map { (path, $0) } }
+        let hashed = hashes.compactMap { $0 }.sorted { $0.0 < $1.0 }
         var used = Set<String>(), groups: [PhotoGroup] = []
         for (i, (p, h)) in hashed.enumerated() where !used.contains(p) {
             let grp = [p] + hashed[(i + 1)...].filter { !used.contains($0.0) && ($0.1 ^ h).nonzeroBitCount <= 5 }.map(\.0)

@@ -59,9 +59,10 @@ extension Route {
 }
 
 /// A module's three moments, in the same symmetric frame: a title page until its part has been scanned, the scanner
-/// while it is, and then its results. They blur from one into the next.
+/// while it is, and then its results. They crossfade as the scan advances.
 struct ModuleStage<Results: View>: View {
     @Environment(AppModel.self) var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var route: Route
     @ViewBuilder var results: Results
 
@@ -86,9 +87,8 @@ struct ModuleStage<Results: View>: View {
             }
         }
         .id(s)
-        .transition(.asymmetric(insertion: AnyTransition(.blurReplace).combined(with: .scale(scale: 0.98)),
-                                removal: .opacity.animation(.easeOut(duration: 0.15))))
-        .animation(.smooth(duration: 0.45), value: s)
+        .transition(.opacity)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: s)
     }
 }
 

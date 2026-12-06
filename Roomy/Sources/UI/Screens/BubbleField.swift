@@ -11,6 +11,7 @@ struct BubbleField: View {
     var onBack: (() -> Void)?
     @Binding var hover: LensNode?
     var tip: (LensNode) -> BubbleTip.Info
+    @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) var reduceMotion
     @State private var sim = BubbleSim()
     @State private var running = true
@@ -19,19 +20,27 @@ struct BubbleField: View {
 
     var body: some View {
         GeometryReader { geo in
+            let hue = Ground.hue(.files, model.theme)
             TimelineView(.animation(paused: !running)) { tl in
-                let _ = advance(tl.date, geo.size)
+                let _ = advance(tl.date)
                 ZStack {
                     ZStack(alignment: .topLeading) {
                         ForEach(sim.bodies, id: \.id) { b in
-                            LensSphere(b: b, hot: sim.hovered == b.id, picked: picked.contains(b.node.id)).position(b.p)
+                            LensSphere(r: b.targetR, hue: hue, hot: sim.hovered == b.id, picked: picked.contains(b.id))
+                                .scaleEffect(b.r / b.targetR).position(b.p)
                         }
-                        ForEach(sim.bodies, id: \.id) { b in BubbleLabel(b: b).position(b.p) }
+                        ForEach(sim.bodies, id: \.id) { b in
+                            BubbleLabel(r: b.targetR, n: b.node)
+                                .scaleEffect(b.r / b.targetR).position(b.p)
+                        }
                     }
                     .frame(width: geo.size.width, height: geo.size.height)
                 }
                 .allowsHitTesting(false)
             }
+            .onChange(of: items, initial: true) { sync(in: geo.size) }
+            .onChange(of: geo.size) { sync(in: geo.size) }
+            .onChange(of: reduceMotion) { wake() }
             .contentShape(Rectangle())
             .onContinuousHover { phase in
                 switch phase {
@@ -82,15 +91,18 @@ struct BubbleField: View {
         }
     }
 
-    func wake() { sim.moving = true; running = true }
+    func wake() { sim.wake(); running = true }
 
     /// Brings the simulation up to date for this frame, and lets the timeline rest once nothing moves.
-    func advance(_ now: Date, _ size: CGSize) {
-        if sim.needsSync(items, size) {
-            sim.sync(items, in: size, snap: reduceMotion)
-            DispatchQueue.main.async { running = true }
+    func advance(_ now: Date) {
+        if running && !sim.step(now, still: reduceMotion) {
+            DispatchQueue.main.async { if !sim.moving { running = false } }
         }
-        if !sim.step(now, still: reduceMotion) { DispatchQueue.main.async { if !sim.moving { running = false } } }
+    }
+
+    func sync(in size: CGSize) {
+        sim.sync(items, in: size, snap: reduceMotion)
+        wake()
     }
 }
 
@@ -98,12 +110,13 @@ struct BubbleField: View {
 /// with light gathering along its lower rim and a soft highlight up top. Spheres keep a little air between them;
 /// what kind of thing it is shows as a dot beside its size, not as its colour.
 struct LensSphere: View {
-    var b: BubbleSim.Body
+    var r: CGFloat
+    var hue: Hue
     var hot: Bool
     var picked: Bool
     @Environment(\.colorScheme) var scheme
     var body: some View {
-        let r = max(1, b.r), a = Ground.hue(.files, Theme.current), dark = scheme == .dark
+        let a = hue, dark = scheme == .dark
         ZStack {
             Circle().fill(RadialGradient(stops: [
                 .init(color: a.color(sat: 0.6, bri: dark ? 0.55 : 1).opacity(dark ? 0.10 : 0.22), location: 0),
@@ -129,9 +142,9 @@ struct LensSphere: View {
 
 /// A drop's Finder icon, name and size, drawn above the glass so it stays crisp.
 struct BubbleLabel: View {
-    var b: BubbleSim.Body
+    var r: CGFloat
+    var n: LensNode
     var body: some View {
-        let r = b.r, n = b.node
         VStack(spacing: r >= 46 ? 3 : 0) {
             if r >= 18 {
                 FileIcon(path: n.other || n.path.hasPrefix("macos:") ? "/System" : n.path, size: min(96, r * (r >= 46 ? 0.62 : 0.95)))
@@ -193,10 +206,15 @@ final class BubbleSim {
     var hovered: String?
     var grabbed: String?
     var moving = true
-    private var ids: [String] = []
     private var last: Date?
+    private var previousPositions: [CGPoint] = []
+    private var quietTime: TimeInterval = 0
 
-    func needsSync(_ items: [LensNode], _ size: CGSize) -> Bool { size != self.size || items.map(\.id) != ids }
+    func wake() {
+        if !moving { last = nil }
+        quietTime = 0
+        moving = true
+    }
 
     func sync(_ items: [LensNode], in size: CGSize, snap: Bool) {
         let placed = CirclePack.layout(items, grandkids: [:], in: size)
@@ -212,9 +230,9 @@ final class BubbleSim {
             let start = CGPoint(x: pl.center.x + (mid.x - pl.center.x) * 0.3 + .random(in: -6...6), y: pl.center.y + (mid.y - pl.center.y) * 0.3 + .random(in: -6...6))
             return Body(id: pl.id, node: pl.node, p: snap ? pl.center : start, r: snap ? pl.r * 0.9 : 1, target: pl.center, targetR: pl.r * 0.9)
         }
-        ids = items.map(\.id)
         self.size = size
-        moving = true
+        previousPositions = bodies.map(\.p)
+        wake()
         last = nil
     }
 
@@ -230,27 +248,30 @@ final class BubbleSim {
 
     /// Advances to `now`. Returns whether anything is still moving.
     func step(_ now: Date, still: Bool) -> Bool {
-        if still {
-            for i in bodies.indices { bodies[i].p = bodies[i].target; bodies[i].r = bodies[i].targetR }
+        if still || bodies.isEmpty {
+            for i in bodies.indices { bodies[i].p = bodies[i].target; bodies[i].r = bodies[i].targetR; bodies[i].v = .zero }
             moving = false
             return false
         }
-        let dt = CGFloat(min(1.0 / 30, max(1.0 / 240, now.timeIntervalSince(last ?? now.addingTimeInterval(-1.0 / 60)))))
+        let dt = min(1.0 / 30, max(0, last.map { now.timeIntervalSince($0) } ?? 0))
         last = now
+        guard dt > 0 else { return moving }
+        // Exact damped spring over the elapsed time (stiffness 30, damping 8).
+        let omega = sqrt(14.0), decay = exp(-4 * dt)
+        let c = decay * cos(omega * dt), s = decay * sin(omega * dt) / omega
+        let radiusFraction = 1 - exp(-10 * dt)
         var active = grabbed != nil
         let n = bodies.count
         for i in 0..<n {
             let want = bodies[i].targetR * (bodies[i].id == hovered ? 1.07 : 1)
             let dr = want - bodies[i].r
-            bodies[i].r += dr * min(1, dt * 10)
+            bodies[i].r += dr * radiusFraction
             if abs(dr) > 0.15 { active = true }
             guard bodies[i].id != grabbed else { continue }
-            // Slightly under-damped spring: settles with a soft overshoot.
-            let k: CGFloat = 30, c: CGFloat = 8
-            let ax = (bodies[i].target.x - bodies[i].p.x) * k - bodies[i].v.dx * c
-            let ay = (bodies[i].target.y - bodies[i].p.y) * k - bodies[i].v.dy * c
-            bodies[i].v.dx += ax * dt; bodies[i].v.dy += ay * dt
-            bodies[i].p.x += bodies[i].v.dx * dt; bodies[i].p.y += bodies[i].v.dy * dt
+            let target = bodies[i].target, v = bodies[i].v
+            let x = bodies[i].p.x - target.x, y = bodies[i].p.y - target.y
+            bodies[i].p = CGPoint(x: target.x + (c + 4 * s) * x + s * v.dx, y: target.y + (c + 4 * s) * y + s * v.dy)
+            bodies[i].v = CGVector(dx: (c - 4 * s) * v.dx - 30 * s * x, dy: (c - 4 * s) * v.dy - 30 * s * y)
         }
         for _ in 0..<3 where n > 1 {
             for i in 0..<(n - 1) {
@@ -279,12 +300,13 @@ final class BubbleSim {
             if bodies[i].p.x > size.width - r { bodies[i].p.x = size.width - r; bodies[i].v.dx = -abs(bodies[i].v.dx) * 0.4 }
             if bodies[i].p.y < r { bodies[i].p.y = r; bodies[i].v.dy = abs(bodies[i].v.dy) * 0.4 }
             if bodies[i].p.y > size.height - r { bodies[i].p.y = size.height - r; bodies[i].v.dy = -abs(bodies[i].v.dy) * 0.4 }
-            // While a bubble is swollen its neighbours rest slightly off their spots, so only speed counts then.
-            if hypot(bodies[i].v.dx, bodies[i].v.dy) > 2 || hovered == nil && hypot(bodies[i].p.x - bodies[i].target.x, bodies[i].p.y - bodies[i].target.y) > 0.6 {
-                active = true
-            }
+            // A tightly packed bubble may rest against a neighbour before reaching its target.
+            let p = bodies[i].p, before = previousPositions[i]
+            if hypot(p.x - before.x, p.y - before.y) > 2 * dt { active = true }
+            previousPositions[i] = p
         }
-        moving = active
-        return active
+        quietTime = active ? 0 : quietTime + dt
+        moving = quietTime < 0.12
+        return moving
     }
 }

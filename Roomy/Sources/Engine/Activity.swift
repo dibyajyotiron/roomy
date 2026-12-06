@@ -3,6 +3,7 @@ import Darwin
 import IOKit
 import IOKit.ps
 import AppKit
+import os
 
 // MARK: - The whole Mac
 
@@ -291,14 +292,14 @@ extension ProcessRow {
     /// Control Center, loginwindow) aren't apps you run, so they're left out; apps in /System/Applications stay.
     /// The name an app gives itself (CFBundleDisplayName, else CFBundleName, else its file name) and whether it has an
     /// icon. Read once per bundle.
-    nonisolated(unsafe) private static var infoCache: [String: (name: String, hasIcon: Bool)] = [:]
+    private static let infoCache = OSAllocatedUnfairLock(initialState: [String: (name: String, hasIcon: Bool)]())
     static func bundleInfo(_ path: String) -> (name: String, hasIcon: Bool) {
-        if let c = infoCache[path] { return c }
+        if let c = infoCache.withLock({ $0[path] }) { return c }
         let plist = NSDictionary(contentsOfFile: path + "/Contents/Info.plist") as? [String: Any] ?? [:]
         let name = [plist["CFBundleDisplayName"], plist["CFBundleName"]].compactMap { $0 as? String }.first { !$0.isEmpty }
             ?? (Paths.name(path) as NSString).deletingPathExtension
         let hasIcon = plist["CFBundleIconFile"] != nil || plist["CFBundleIconName"] != nil || plist["CFBundleIcons"] != nil
-        infoCache[path] = (name, hasIcon)
+        infoCache.withLock { $0[path] = (name, hasIcon) }
         return (name, hasIcon)
     }
 

@@ -16,13 +16,16 @@ struct UninstallerView: View {
         switch sort {
         case 1: return l.sorted { ($0.lastUsed ?? .distantPast) < ($1.lastUsed ?? .distantPast) }
         case 2: return l.sorted { $0.name.localizedCompare($1.name) == .orderedAscending }
-        default: return l.sorted { $0.bytes + $0.relatedBytes > $1.bytes + $1.relatedBytes }
+        default:
+            return l.map { (app: $0, size: $0.bytes + $0.relatedBytes) }
+                .sorted { $0.size > $1.size }.map(\.app)
         }
     }
-    var current: AppRecord? { model.snap.apps.first { $0.path == selected } ?? apps.first }
 
     var body: some View {
-        VStack(spacing: 0) {
+        let sorted = apps
+        let current = selected.flatMap { path in model.snap.apps.first { $0.path == path } } ?? sorted.first
+        return VStack(spacing: 0) {
             ScreenHeader(title: "Uninstaller", subtitle: "Remove an app with everything it left in your Library. Apple apps can't be removed.", value: model.snap.apps.isEmpty ? nil : "\(model.snap.apps.count)", valueCaption: "apps")
             if model.snap.apps.isEmpty { NotScannedYet(); Spacer() } else {
                 HStack(alignment: .top, spacing: 14) {
@@ -31,7 +34,7 @@ struct UninstallerView: View {
                             .pickerStyle(.segmented).labelsHidden()
                         ScrollView {
                             LazyVStack(spacing: 2) {
-                                ForEach(apps) { a in appRow(a) }
+                                ForEach(sorted) { a in appRow(a, selected: current?.path == a.path) }
                             }
                         }
                     }
@@ -51,8 +54,7 @@ struct UninstallerView: View {
         .onChange(of: current?.path) { picked = [] }
     }
 
-    func appRow(_ a: AppRecord) -> some View {
-        let on = current?.path == a.path
+    func appRow(_ a: AppRecord, selected on: Bool) -> some View {
         return Button { withAnimation(.snappy) { selected = a.path } } label: {
             HStack(spacing: 10) {
                 FileIcon(path: a.path, size: 30)
@@ -94,7 +96,7 @@ struct UninstallerView: View {
                 Spacer()
             } else {
                 ScrollView {
-                    VStack(spacing: 0) {
+                    LazyVStack(spacing: 0) {
                         ItemRow(path: a.path, title: a.name + ".app", subtitle: Paths.short(a.path), bytes: a.bytes, mode: .locked("Always removed"))
                         ForEach(files) { f in
                             RowDivider()

@@ -12,11 +12,12 @@ struct CheckupView: View {
     @State private var openedSettings = false
     @State private var confirmNoAccess = false
     @State private var showReview = false
-    private let room = RoomScene.shared
-    private let orb = OrbPanel.shared
+    @State private var room: RoomScene?
+    @Environment(OrbState.self) private var orb
+    var bottomInset: CGFloat = 0
 
     var safeBytes: Int64 { model.checkupBytes }
-    var reviewBytes: Int64 { model.snap.largeFiles.filter { !LargeFilesView.info($0).locked }.reduce(0) { $0 + $1.bytes } + model.snap.duplicates.reduce(0) { $0 + $1.wasted } }
+    var reviewBytes: Int64 { model.snap.reviewableLargeBytes + model.snap.duplicates.reduce(0) { $0 + $1.wasted } }
     var progress: Double { Double(model.finished.count) / Double(AppModel.steps.count) }
     var showingAccess: Bool { model.needsAccessStep && model.phase != .scanning && (model.phase == .idle || model.accessPrompted) }
 
@@ -34,10 +35,12 @@ struct CheckupView: View {
 
     var body: some View {
         ZStack {
-            RoomSceneView(room: room, dark: scheme == .dark, paint: model.theme.paint, reduceMotion: reduceMotion) { key in
-                if let r = Route(rawValue: key) { model.route = r }
+            if let room {
+                RoomSceneView(room: room, dark: scheme == .dark, paint: model.theme.paint, reduceMotion: reduceMotion) { key in
+                    if let r = Route(rawValue: key) { model.route = r }
+                }
+                .ignoresSafeArea()
             }
-            .ignoresSafeArea()
 
             // A soft veil under the headline, so the words read against any wall colour.
             LinearGradient(colors: [(scheme == .dark ? Color.black : .white).opacity(scheme == .dark ? 0.5 : 0.55), .clear],
@@ -63,24 +66,24 @@ struct CheckupView: View {
                 }
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 620)
-                .transition(.asymmetric(insertion: AnyTransition(.blurReplace).combined(with: .offset(y: 10)), removal: .opacity.animation(.easeOut(duration: 0.12))))
+                .transition(reduceMotion ? .identity : .opacity.combined(with: .offset(y: 5)))
                 .id(headlineKey)
                 Spacer(minLength: 0)
                 if model.phase != .idle && !showingAccess && !model.engineMissing {
                     ScanStrip(tiles: tiles, scanning: model.phase == .scanning)
-                        .padding(.bottom, 74)
+                        .padding(.bottom, 74 + bottomInset)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
             .padding(.top, 62).padding(.horizontal, 110)
-            .animation(.smooth(duration: 0.5), value: headlineKey)
-            .animation(.spring(response: 0.6, dampingFraction: 0.8), value: model.phase)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: headlineKey)
+            .animation(reduceMotion ? nil : .smooth(duration: 0.28), value: model.phase)
 
             // Return triggers the orb's action from the main window too.
             Button("", action: primary).keyboardShortcut(.defaultAction).opacity(0).frame(width: 0, height: 0)
-                .disabled(!orb.state.enabled || !orb.state.visible).accessibilityHidden(true)
+                .disabled(!orb.enabled || !orb.visible).accessibilityHidden(true)
         }
-        .onAppear { syncOrb(); orb.state.action = primary }
+        .onAppear { syncOrb() }
         .onAppear {
             // Clean pressed on a cleanup module: settle the findings, then open the review.
             guard model.cleanRequested else { return }
@@ -88,28 +91,29 @@ struct CheckupView: View {
             guard model.checkupBytes > 0, !model.scanIsStale, model.phase != .scanning else { return }
             model.awaitingClean = true
             model.phase = .done
-            room.settle(buckets, animated: true)
+            room?.settle(buckets, animated: true)
             DispatchQueue.main.asyncAfter(deadline: .now() + 2.4) { showReview = true }
         }
         .onChange(of: orbKey) { syncOrb() }
         .onChange(of: model.theme.id) { syncOrb() }
         // The room tells the scan's story: untidy before, each finding tossed into the bag by the bin as its part of the
         // scan reports, books back on the shelf, and the bag into the bin on Clean. Starting a scan moves nothing.
-        .onAppear {
+        .task {
+            let prepared = await RoomScene.shared
+            guard !Task.isCancelled else { return }
+            room = prepared
             switch model.phase {
-            case .done: if model.awaitingClean { room.settle(buckets, animated: false) }   // after a clean the room stays tidy
-            case .idle: room.scatter(buckets, animated: false)
-            case .scanning: room.scatter(buckets, animated: false); room.collect(buckets, finished: Set(model.finished))
+            case .done: if model.awaitingClean { prepared.settle(buckets, animated: false) }   // after a clean the room stays tidy
+            case .idle: prepared.scatter(buckets, animated: false)
+            case .scanning: prepared.scatter(buckets, animated: false); prepared.collect(buckets, finished: Set(model.finished))
             }
         }
-        .onAppear { model.monitor.watch() }
-        .onDisappear { model.monitor.unwatch() }
         .onChange(of: model.phase) { old, new in
-            if new == .scanning { justCleaned = false; room.beginScan() }
-            if old == .scanning && new == .done { room.settle(buckets, animated: true) }
+            if new == .scanning { justCleaned = false; room?.beginScan() }
+            if old == .scanning && new == .done { room?.settle(buckets, animated: true) }
         }
-        .onChange(of: model.finished.count) { if model.phase == .scanning { room.collect(buckets, finished: Set(model.finished)) } }
-        .onChange(of: buckets) { if model.phase == .done && model.awaitingClean && !cleaning { room.settle(buckets, animated: true) } }
+        .onChange(of: model.finished.count) { if model.phase == .scanning { room?.collect(buckets, finished: Set(model.finished)) } }
+        .onChange(of: buckets) { if model.phase == .done && model.awaitingClean && !cleaning { room?.settle(buckets, animated: true) } }
         .onChange(of: model.hasFullDiskAccess) { _, granted in
             // Access granted while a scan was waiting: start it.
             if granted && model.accessPrompted { model.scanAll() }
@@ -225,11 +229,12 @@ struct CheckupView: View {
     }
 
     func syncOrb() {
-        let s = orb.state
+        guard model.route == .care else { return }
+        let s = orb
         s.tint = Ground.tint(.checkup, model.theme)
         s.action = primary
         s.progress = nil; s.busy = false; s.enabled = true; s.help = ""
-        guard !model.engineMissing, !showingAccess, !showReview else { orb.show(false); return }
+        guard !model.engineMissing, !showingAccess, !showReview else { orb.visible = false; return }
         switch model.phase {
         case .idle:
             s.title = "Scan"; s.enabled = model.canScan; s.help = "Scan your Mac (⌘R). Nothing changes while it scans."
@@ -245,7 +250,7 @@ struct CheckupView: View {
                 s.help = model.scanIsStale ? "This scan is more than an hour old. Scan again so Clean works on what's on your Mac now." : "Scan again"
             }
         }
-        orb.show(true)
+        orb.visible = true
     }
 
     /// The orb's action: scan, or clean what this scan bagged. One at a time.
@@ -260,7 +265,7 @@ struct CheckupView: View {
     func clean() {
         guard !cleaning, !model.isCleaning else { return }
         cleaning = true
-        room.throwAway()
+        room?.throwAway()
         Task {
             await model.smartClean()
             // Let the bag land before the number changes.
@@ -326,6 +331,7 @@ struct ScanStrip: View {
     var tiles: [ScanTile]
     var scanning: Bool
     @Namespace private var ns
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         GeometryReader { geo in
@@ -346,7 +352,7 @@ struct ScanStrip: View {
             }
             .frame(width: total)
             .frame(maxWidth: .infinity)
-            .animation(.spring(response: 0.62, dampingFraction: 0.78), value: tiles.map { "\($0.id)\($0.phase)" })
+            .animation(reduceMotion ? nil : .smooth(duration: 0.28), value: tiles.map(\.phase))
         }
         .frame(height: 86)
     }
@@ -358,51 +364,57 @@ struct TileView: View {
     @State private var hover = false
 
     var body: some View {
-        Button(action: tile.action) {
-            Group {
-                switch tile.phase {
-                case .active:
-                    HStack(spacing: 14) {
-                        LiquidIcon(route: tile.route, size: 46, interactive: false)
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(tile.title).font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
-                            Text(tile.verb + "…").font(.system(size: 15, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.85)
-                            ShimmerBar()
-                        }
-                        Spacer(minLength: 0)
-                    }
-                case .done:
-                    HStack(spacing: 10) {
-                        LiquidIcon(route: tile.route, size: 30, interactive: false)
-                        VStack(alignment: .leading, spacing: 0) {
-                            Text(tile.title).font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary).lineLimit(1)
-                            Text(tile.value).font(.system(size: 19, weight: .bold, design: .rounded)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
-                                .contentTransition(.numericText())
-                            Text(tile.detail).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
-                        }
-                        Spacer(minLength: 0)
-                        if !scanning {
-                            Image(systemName: "chevron.right").font(.system(size: 10, weight: .bold)).foregroundStyle(.tertiary)
-                                .opacity(hover ? 1 : 0.5)
-                        }
-                    }
-                case .waiting:
-                    HStack(spacing: 10) {
-                        LiquidIcon(route: tile.route, size: 30, interactive: false).saturation(0.35).opacity(0.75)
-                        Text(tile.title).font(.system(size: 12, weight: .semibold)).foregroundStyle(.primary.opacity(0.8)).lineLimit(1)
-                        Spacer(minLength: 0)
-                    }
-                }
+        Group {
+            if scanning {
+                label.accessibilityElement(children: .ignore).accessibilityAddTraits(.isStaticText)
+            } else {
+                Button(action: tile.action) { label }.buttonStyle(.plain)
             }
-            .padding(.horizontal, 14)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
-            .transition(AnyTransition(.blurReplace))
         }
-        .buttonStyle(.plain)
-        .disabled(scanning)
         .onHover { hover = $0 }
         .accessibilityLabel(tile.phase == .done ? "\(tile.title): \(tile.value) \(tile.detail)" : tile.phase == .active ? "\(tile.title): scanning" : "\(tile.title): waiting")
+    }
+
+    private var label: some View {
+        Group {
+            switch tile.phase {
+            case .active:
+                HStack(spacing: 14) {
+                    LiquidIcon(route: tile.route, size: 46, interactive: false)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(tile.title).font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
+                        Text(tile.verb + "…").font(.system(size: 15, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.85)
+                        ShimmerBar()
+                    }
+                    Spacer(minLength: 0)
+                }
+            case .done:
+                HStack(spacing: 10) {
+                    LiquidIcon(route: tile.route, size: 30, interactive: false)
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(tile.title).font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary).lineLimit(1)
+                        Text(tile.value).font(.system(size: 19, weight: .bold, design: .rounded)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
+                            .contentTransition(.numericText())
+                        Text(tile.detail).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                    if !scanning {
+                        Image(systemName: "chevron.right").font(.system(size: 10, weight: .bold)).foregroundStyle(.tertiary)
+                            .opacity(hover ? 1 : 0.5)
+                    }
+                }
+            case .waiting:
+                HStack(spacing: 10) {
+                    LiquidIcon(route: tile.route, size: 30, interactive: false).saturation(0.35).opacity(0.75)
+                    Text(tile.title).font(.system(size: 12, weight: .semibold)).foregroundStyle(.primary.opacity(0.8)).lineLimit(1)
+                    Spacer(minLength: 0)
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+        .transition(.opacity)
     }
 }
 

@@ -51,21 +51,21 @@ struct LargeFilesView: View {
     @State private var kind = "All"
     @State private var preview: URL?
     @State private var confirm = false
+    @State private var details = FileDetailsCache()
 
-    struct Info { var kind: String; var group: String; var risk: String; var tone: Color; var locked: Bool }
+    struct Info { var kind: String? = nil; var group: String; var risk: String; var tone: Color }
 
     static func info(_ f: LargeFile) -> Info {
         let ext = (f.path as NSString).pathExtension.lowercased()
-        let k = fileKind(f.path)
-        if f.path.hasSuffix(".photoslibrary") { return Info(kind: "Photos library", group: "Other", risk: "Your whole photo library. Manage it in Photos.", tone: Palette.bad, locked: true) }
-        if f.insideAppData || (!f.isPackage && !CleanupEngine.isUserFile(Paths.expand(f.path))) { return Info(kind: k, group: "Locked", risk: f.path.lowercased().contains("postgres") || f.path.lowercased().contains("mysql") ? "Part of a database. Removing one file corrupts the database, so it stays." : "Outside your own folders, or inside app data. Remove it from the app that owns it.", tone: Palette.ink3, locked: true) }
-        if ["vmwarevm", "pvm", "utm"].contains(ext) { return Info(kind: "Virtual machine", group: "Virtual machines", risk: "A whole computer, with its own files inside. Delete it from the app that made it.", tone: Palette.bad, locked: false) }
-        if ["dmg", "pkg", "mpkg", "iso", "xip"].contains(ext) { return Info(kind: k, group: "Installers & archives", risk: "An installer. Usually safe to remove once the app is installed.", tone: Palette.ok, locked: false) }
-        if ["zip", "tar", "gz", "tgz", "7z", "rar", "bz2", "xz"].contains(ext) { return Info(kind: k, group: "Installers & archives", risk: "An archive. Check you've kept what's inside before removing it.", tone: Palette.warn, locked: false) }
-        if ["mov", "mp4", "m4v", "mkv", "avi", "webm", "mxf", "braw", "r3d"].contains(ext) { return Info(kind: k, group: "Videos", risk: "A video. Make sure it's backed up or a copy.", tone: Palette.warn, locked: false) }
-        if ["sqlite", "db", "sql", "dump", "bak", "realm", "mdb"].contains(ext) { return Info(kind: k, group: "Databases & backups", risk: "Data an app or a project may still need. Check before removing.", tone: Palette.bad, locked: false) }
-        if ["gguf", "safetensors", "bin", "pt", "ckpt", "onnx", "mlmodel"].contains(ext) { return Info(kind: "AI model or binary data", group: "Other", risk: "May be a model a tool loads. Remove it from that tool if you can.", tone: Palette.warn, locked: false) }
-        return Info(kind: k, group: "Documents & other", risk: "Your file. Open it with Quick Look if you're not sure what it is.", tone: Palette.warn, locked: false)
+        if f.path.hasSuffix(".photoslibrary") { return Info(kind: "Photos library", group: "Other", risk: "Your whole photo library. Manage it in Photos.", tone: Palette.bad) }
+        if f.isLocked { return Info(group: "Locked", risk: f.path.lowercased().contains("postgres") || f.path.lowercased().contains("mysql") ? "Part of a database. Removing one file corrupts the database, so it stays." : "Outside your own folders, or inside app data. Remove it from the app that owns it.", tone: Palette.ink3) }
+        if ["vmwarevm", "pvm", "utm"].contains(ext) { return Info(kind: "Virtual machine", group: "Virtual machines", risk: "A whole computer, with its own files inside. Delete it from the app that made it.", tone: Palette.bad) }
+        if ["dmg", "pkg", "mpkg", "iso", "xip"].contains(ext) { return Info(group: "Installers & archives", risk: "An installer. Usually safe to remove once the app is installed.", tone: Palette.ok) }
+        if ["zip", "tar", "gz", "tgz", "7z", "rar", "bz2", "xz"].contains(ext) { return Info(group: "Installers & archives", risk: "An archive. Check you've kept what's inside before removing it.", tone: Palette.warn) }
+        if ["mov", "mp4", "m4v", "mkv", "avi", "webm", "mxf", "braw", "r3d"].contains(ext) { return Info(group: "Videos", risk: "A video. Make sure it's backed up or a copy.", tone: Palette.warn) }
+        if ["sqlite", "db", "sql", "dump", "bak", "realm", "mdb"].contains(ext) { return Info(group: "Databases & backups", risk: "Data an app or a project may still need. Check before removing.", tone: Palette.bad) }
+        if ["gguf", "safetensors", "bin", "pt", "ckpt", "onnx", "mlmodel"].contains(ext) { return Info(kind: "AI model or binary data", group: "Other", risk: "May be a model a tool loads. Remove it from that tool if you can.", tone: Palette.warn) }
+        return Info(group: "Documents & other", risk: "Your file. Open it with Quick Look if you're not sure what it is.", tone: Palette.warn)
     }
 
     var files: [LargeFile] {
@@ -80,7 +80,7 @@ struct LargeFilesView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            ScreenHeader(title: "Large & Old Files", subtitle: "Files over 100 MB, or untouched for a year. Only files in your own folders can be selected.", value: model.snap.largeFiles.isEmpty ? nil : Fmt.bytes(model.snap.largeFiles.filter { !Self.info($0).locked }.reduce(0) { $0 + $1.bytes }), valueCaption: "you can review") {
+            ScreenHeader(title: "Large & Old Files", subtitle: "Files over 100 MB, or untouched for a year. Only files in your own folders can be selected.", value: model.snap.largeFiles.isEmpty ? nil : Fmt.bytes(model.snap.reviewableLargeBytes), valueCaption: "you can review") {
                 Picker("Sort", selection: $sort) { Text("Largest").tag(0); Text("Oldest").tag(1) }.pickerStyle(.segmented).labelsHidden().frame(width: 170)
             }
             if model.snap.scannedAt == nil { NotScannedYet(); Spacer() } else {
@@ -128,19 +128,30 @@ struct LargeFilesView: View {
     }
 
     func row(_ f: LargeFile) -> some View {
-        let inf = Self.info(f)
+        LargeFileRow(f: f, cache: details, preview: $preview)
+    }
+}
+
+private struct LargeFileRow: View {
+    @Environment(AppModel.self) private var model
+    let f: LargeFile
+    let cache: FileDetailsCache
+    @Binding var preview: URL?
+    @State private var details: FileDetails?
+
+    var body: some View {
+        let inf = LargeFilesView.info(f)
         let id = "large:" + f.path
         let on = model.selection.contains(id)
-        let app = opensWith(f.path)
         let crumbs = Paths.short(Paths.parent(f.path)).replacingOccurrences(of: "~/", with: "").split(separator: "/").suffix(3).joined(separator: " › ")
         return HStack(spacing: 12) {
-            if inf.locked { Image(systemName: "lock.fill").foregroundStyle(Palette.ink3).frame(width: 20) }
+            if f.isLocked { Image(systemName: "lock.fill").foregroundStyle(Palette.ink3).frame(width: 20) }
             else { Button { model.toggle(id) } label: { CheckMark(on: on, tint: Palette.warn) }.buttonStyle(.plain).frame(width: 20) }
             Thumbnail(path: f.path, size: 44)
             VStack(alignment: .leading, spacing: 3) {
                 Text(Paths.name(f.path)).font(.system(size: 13, weight: .medium)).lineLimit(1).truncationMode(.middle)
                 HStack(spacing: 6) {
-                    Text(inf.kind).foregroundStyle(Palette.ink2)
+                    Text(inf.kind ?? details?.kind ?? "File").foregroundStyle(Palette.ink2)
                     Text("·"); Text(crumbs.isEmpty ? "Home" : crumbs).lineLimit(1)
                     Text("·"); Text("Opened \(Fmt.ago(f.lastOpened).lowercased())")
                 }
@@ -151,7 +162,7 @@ struct LargeFilesView: View {
                 }
             }
             Spacer(minLength: 8)
-            if let app {
+            if let app = details?.app {
                 HStack(spacing: 5) { FileIcon(path: app.path, size: 16); Text(app.name).font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(1) }
                     .frame(maxWidth: 140, alignment: .trailing).help("Opens with \(app.name)")
             }
@@ -164,5 +175,32 @@ struct LargeFilesView: View {
         .rowHover()
         .contentShape(Rectangle())
         .onTapGesture(count: 2) { preview = URL(fileURLWithPath: Paths.expand(f.path)) }
+        .task(id: f.path) {
+            let value = await cache.details(for: f.path)
+            if !Task.isCancelled { details = value }
+        }
+    }
+}
+
+private final class FileDetails: Sendable {
+    let kind: String
+    let app: (name: String, path: String)?
+
+    init(path: String) {
+        kind = fileKind(path)
+        app = opensWith(path)
+    }
+}
+
+private actor FileDetailsCache {
+    private let cache = NSCache<NSString, FileDetails>()
+    init() { cache.countLimit = 256 }
+
+    func details(for path: String) -> FileDetails? {
+        guard !Task.isCancelled else { return nil }
+        if let cached = cache.object(forKey: path as NSString) { return cached }
+        let value = FileDetails(path: path)
+        cache.setObject(value, forKey: path as NSString)
+        return value
     }
 }

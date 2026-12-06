@@ -88,7 +88,7 @@ struct CategoryScreen: View {
                          valueDetail: toReview > 0 ? "\(Fmt.bytes(toReview)) waits for you to choose" : nil)
             if cats.isEmpty { NotScannedYet(); Spacer() } else {
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 0) {
+                    VStack(alignment: .leading, spacing: 0) {
                         if !model.snap.cacheHolders.isEmpty && [.userCache, .developer].contains(route) {
                             Notice(symbol: "pause.circle", tint: Palette.warn,
                                    text: "Skipped while open: \(model.snap.cacheHolders.prefix(6).joined(separator: ", ")). Quit them and scan again to include their caches.")
@@ -121,19 +121,19 @@ struct CategoryScreen: View {
         }
         if !c.items.isEmpty {
             ListCard {
-                ForEach(Array(c.items.enumerated()), id: \.element.id) { i, it in
-                    if i > 0 { RowDivider() }
+                ForEach(c.items.enumerated(), id: \.element.id) { i, it in
                     ItemRow(path: it.path, title: it.name, subtitle: [Paths.short(it.path).hasPrefix("docker:") ? nil : Paths.short(it.path), it.note].compactMap { $0 }.joined(separator: " · "),
                             bytes: it.bytes, mode: .managed("Preview · cleaned from Checkup"))
                         .transition(.movingParts.vanish(Palette.accent.opacity(0.5)))
+                        .padding(.top, i == 0 ? 0 : 2)
                 }
             }
         }
         if !c.held.isEmpty {
             SectionLabel(title: "Held back", note: "In use or needs a decision, so Roomy leaves it alone.")
-            ListCard { ForEach(Array(c.held.enumerated()), id: \.element.id) { i, it in
-                if i > 0 { RowDivider() }
+            ListCard { ForEach(c.held.enumerated(), id: \.element.id) { i, it in
                 ItemRow(path: it.path, title: it.name, subtitle: it.note ?? "", bytes: it.bytes > 0 ? it.bytes : nil, mode: .held(CleanupEngine.plainReason(it.held ?? "Held")))
+                    .padding(.top, i == 0 ? 0 : 2)
             } }
         }
         if !c.kept.isEmpty {
@@ -181,7 +181,7 @@ struct FlowTags: View {
     }
 }
 
-/// Simple selectable list screens: Leftovers, Installers, Project Artifacts, App Slimming.
+/// Simple selectable list screens: Leftovers, Installers and Project Artifacts.
 struct SimpleListScreen: View {
     @Environment(AppModel.self) var model
     var title: String
@@ -317,21 +317,32 @@ struct SlimmingView: View {
     @Environment(AppModel.self) var model
     @State private var tab = 0
     var body: some View {
+        let languages = tab == 0
+        let items = languages ? model.snap.languageFiles : model.snap.universalBinaries
         VStack(spacing: 0) {
             Picker("", selection: $tab) { Text("Language files").tag(0); Text("Universal binaries").tag(1) }
                 .pickerStyle(.segmented).labelsHidden().frame(width: 300).padding(.top, 12)
-            if tab == 0 {
-                // Listed for reference only. Removing anything inside an app breaks its code signature, and macOS may then
-                // refuse to open it; the app also puts the files back with its next update.
-                SimpleListScreen(title: "App Slimming", subtitle: "Translations for languages you don't use, inside apps. Removing them breaks an app's signature, so Roomy only lists them.",
-                                 items: model.snap.languageFiles.map { var x = $0; x.held = "Review only"; return x }, action: "Remove", note: "Changes the app's code signature",
-                                 empty: ("Nothing to slim", "No app ships languages you don't use."), caption: "listed for reference")
-                    .disabled(true)
+            ScreenHeader(title: "App Slimming", subtitle: languages
+                         ? "Translations for languages you don't use, inside apps. Removing them breaks an app's signature, so Roomy only lists them."
+                         : "Intel code this Mac never runs. Removing it breaks the app's signature, so it's listed for reference only.",
+                         value: items.isEmpty ? nil : Fmt.bytes(items.reduce(0) { $0 + $1.bytes }), valueCaption: "listed for reference")
+            if model.snap.scannedAt == nil {
+                NotScannedYet()
+                Spacer()
+            } else if items.isEmpty {
+                EmptyState(symbol: "checkmark.circle", title: languages ? "Nothing to slim" : "No universal binaries",
+                           text: languages ? "No app ships languages you don't use." : "Every app is Apple silicon only.")
+                Spacer()
             } else {
-                SimpleListScreen(title: "App Slimming", subtitle: "Intel code this Mac never runs. Removing it breaks the app's signature, so it's listed for reference only.",
-                                 items: model.snap.universalBinaries.map { var x = $0; x.held = "Review only"; return x }, action: "Remove", note: "Changes the app's code signature",
-                                 empty: ("No universal binaries", "Every app is Apple silicon only."), caption: "listed for reference")
-                    .disabled(true)
+                ScrollView {
+                    ListCard {
+                        ForEach(items) { item in
+                            ItemRow(path: item.path, title: item.name, subtitle: [Paths.short(item.path), item.note].compactMap { $0 }.joined(separator: " · "),
+                                    bytes: item.bytes, mode: .locked("Read only"))
+                        }
+                    }
+                    .padding(.horizontal, 28).padding(.bottom, 20)
+                }
             }
         }
     }

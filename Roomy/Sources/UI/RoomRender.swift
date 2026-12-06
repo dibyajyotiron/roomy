@@ -7,8 +7,8 @@ import Metal
 /// then quits. No window or file outside that folder is touched.
 @MainActor
 enum RoomRender {
-    static func run(to dir: String, dark: Bool) {
-        let room = RoomScene.shared
+    static func run(to dir: String, dark: Bool) async {
+        let room = await RoomScene.shared
         let renderer = SCNRenderer(device: MTLCreateSystemDefaultDevice(), options: nil)
         renderer.scene = room.scene
         renderer.pointOfView = room.cameraNode

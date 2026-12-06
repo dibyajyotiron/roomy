@@ -39,8 +39,8 @@ targets:
       path: Resources/Info.plist
       properties:
         CFBundleDisplayName: Roomy
-        CFBundleShortVersionString: "0.2.6"
-        CFBundleVersion: "206"
+        CFBundleShortVersionString: "0.2.7"
+        CFBundleVersion: "207"
         LSMinimumSystemVersion: "26.0"
         LSApplicationCategoryType: public.app-category.utilities
         NSHumanReadableCopyright: "GPL-3.0. Cleans with Mole (GPL-3.0)."

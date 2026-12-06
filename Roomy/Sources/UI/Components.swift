@@ -43,7 +43,7 @@ struct ScreenHeader<Trailing: View>: View {
                 VStack(alignment: .trailing, spacing: 1) {
                     Text(value).font(.system(size: 30, weight: .bold, design: .rounded)).monospacedDigit().contentTransition(.numericText())
                     if let valueCaption { Text(valueCaption).font(.system(size: 12)).foregroundStyle(.secondary) }
-                    if let valueDetail { Text(valueDetail).font(.system(size: 11)).foregroundStyle(.tertiary).monospacedDigit().padding(.top, 2) }
+                    if let valueDetail { Text(valueDetail).font(.system(size: 11)).foregroundStyle(Palette.ink3).monospacedDigit().padding(.top, 2) }
                 }
                 .fixedSize()
             }
@@ -113,14 +113,18 @@ struct ClassTag: View {
 
 // MARK: - Icons and thumbnails
 
-@MainActor
-enum IconCache {
-    static var store: [String: NSImage] = [:]
-    static func icon(_ path: String) -> NSImage {
-        if let i = store[path] { return i }
-        let i = NSWorkspace.shared.icon(forFile: Paths.expand(path))
-        store[path] = i
-        return i
+private actor IconCache {
+    static let shared = IconCache()
+    private let store = NSCache<NSString, NSImage>()
+
+    private init() { store.countLimit = 512 }
+
+    func icon(_ path: String) -> NSImage? {
+        guard !Task.isCancelled else { return nil }
+        if let image = store.object(forKey: path as NSString) { return image }
+        let image = NSWorkspace.shared.icon(forFile: Paths.expand(path))
+        store.setObject(image, forKey: path as NSString)
+        return image
     }
 }
 
@@ -128,8 +132,21 @@ enum IconCache {
 struct FileIcon: View {
     var path: String
     var size: CGFloat = 28
+    @State private var loaded: (path: String, image: NSImage)?
+
     var body: some View {
-        Image(nsImage: IconCache.icon(path)).resizable().interpolation(.high).frame(width: size, height: size)
+        Group {
+            if let loaded, loaded.path == path {
+                Image(nsImage: loaded.image).resizable().interpolation(.high)
+            } else {
+                Color.clear
+            }
+        }
+        .frame(width: size, height: size)
+        .task(id: path) {
+            guard let image = await IconCache.shared.icon(path), !Task.isCancelled else { return }
+            loaded = (path, image)
+        }
     }
 }
 
@@ -168,22 +185,30 @@ struct ToolBadge: View {
     static let symbols: [String: String] = ["Claude Code": "terminal.fill", "Cursor": "cursorarrow.rays", "Windsurf": "wind", "Antigravity": "arrow.up.forward.circle.fill",
                                             "OpenClaw": "terminal.fill", "GitHub Copilot CLI": "chevron.left.forwardslash.chevron.right", "Hugging Face": "face.smiling",
                                             "OpenCode": "chevron.left.forwardslash.chevron.right", "Ollama": "cube.fill", "Qoder": "q.square.fill"]
-    var appPath: String? {
-        if let p = tool?.appPath { return p }
-        for id in Self.bundleIDs[name] ?? [] { if let u = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) { return u.path } }
-        return nil
-    }
+    @State private var found: (name: String, path: String?)?
     var body: some View {
-        if let p = appPath {
-            FileIcon(path: p, size: size)
-        } else {
-            // No app to borrow an icon from: the tool's symbol on a neutral disc, like a generic Finder item.
-            Image(systemName: Self.symbols[name] ?? "terminal")
-                .font(.system(size: size * 0.46, weight: .medium))
-                .foregroundStyle(.secondary)
-                .frame(width: size, height: size)
-                .background(Circle().fill(.quaternary))
-                .accessibilityHidden(true)
+        Group {
+            if let p = tool?.appPath ?? (found?.name == name ? found?.path : nil) {
+                FileIcon(path: p, size: size)
+            } else {
+                // No app to borrow an icon from: the tool's symbol on a neutral disc, like a generic Finder item.
+                Image(systemName: Self.symbols[name] ?? "terminal")
+                    .font(.system(size: size * 0.46, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .frame(width: size, height: size)
+                    .background(Circle().fill(.quaternary))
+                    .accessibilityHidden(true)
+            }
+        }
+        .task(id: tool?.appPath == nil ? name : nil) {
+            guard tool?.appPath == nil, let ids = Self.bundleIDs[name] else { return }
+            let path = await Task.detached(priority: .utility) { () -> String? in
+                for id in ids {
+                    if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) { return url.path }
+                }
+                return nil
+            }.value
+            if !Task.isCancelled { found = (name, path) }
         }
     }
 }
@@ -202,16 +227,11 @@ enum AppIconLookup {
 
 // MARK: - Lists and footer
 
-/// Rows on a veil of the ground, each a rounded pill under the pointer, with no rules between them. When the list
-/// appears its rows rise in one after another.
+/// Build result rows as they enter the scroll viewport, including their Finder icons.
 struct ListCard<Content: View>: View {
     @ViewBuilder var content: Content
     var body: some View {
-        Group(subviews: content) { rows in
-            VStack(spacing: 0) {
-                ForEach(Array(rows.enumerated()), id: \.element.id) { i, row in row.modifier(RiseIn(delay: Double(min(i, 16)) * 0.018)) }
-            }
-        }
+        LazyVStack(spacing: 0) { content }
         .padding(6)
         .glass(16)
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))

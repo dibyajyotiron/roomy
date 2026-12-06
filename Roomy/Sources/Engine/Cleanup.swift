@@ -72,8 +72,9 @@ enum CleanupEngine {
     /// Over 100 MB, or untouched for a year. Never pre-selected; app data is listed but locked.
     static func largeFiles(moleLarge: [Mole.Analysis.Entry]) async -> [LargeFile] {
         let roots = userRoots
-        let r = await Shell.run("/usr/bin/find", roots.filter { Paths.isDir($0) } + ["-xdev", "-type", "f", "(", "-size", "+100M", "-o", "(", "-size", "+10M", "-atime", "+365", ")", ")",
-                                                                                     "-not", "-path", "*/node_modules/*", "-not", "-path", "*/.git/*"], timeout: 600)
+        let predicate = ["-xdev", "-type", "d", "(", "-name", "node_modules", "-o", "-name", ".git", ")", "-prune",
+                         "-o", "-type", "f", "(", "-size", "+100M", "-o", "(", "-size", "+10M", "-atime", "+365", ")", ")", "-print"]
+        let r = await Shell.run("/usr/bin/find", roots.filter { Paths.isDir($0) } + predicate, timeout: 600)
         var files: [String: LargeFile] = [:]
         var packages: [String: LargeFile] = [:]
         func add(_ p: String) {

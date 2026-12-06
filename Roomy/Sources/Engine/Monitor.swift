@@ -35,6 +35,7 @@ final class Monitor {
     private var statusAt = Date.distantPast
     private var appNames: [Int32: (String?, String?)] = [:]
     private var appsAt = Date.distantPast
+    @ObservationIgnored private var groupTask: Task<Void, Never>?
     static let historyLength = 90   // three minutes at 2 s
 
     var cpu: Double { sample.cpu }
@@ -165,6 +166,16 @@ final class Monitor {
         }
         processes = rows
         processCount = procs; threadCount = threads
+        groupTask?.cancel()
+        groupTask = Task {
+            let usage = await Self.groupedUsage(rows)
+            guard !Task.isCancelled else { return }
+            noteCPU(usage)
+            apps = usage.prefix(30).map { var x = $0; x.cpu = (x.cpu * 10).rounded() / 10; return x }
+        }
+    }
+
+    private nonisolated static func groupedUsage(_ rows: [ProcessRow]) async -> [AppUsage] {
         var grouped: [String: AppUsage] = [:]
         let ncpu = Double(ProcessInfo.processInfo.activeProcessorCount)
         for r in rows {
@@ -175,8 +186,7 @@ final class Monitor {
             a.cpu += r.cpu / ncpu; a.mem += r.memory; a.compressed += r.compressed; a.processes += 1
             grouped[key] = a
         }
-        noteCPU(Array(grouped.values))
-        apps = grouped.values.sorted { $0.mem > $1.mem }.prefix(30).map { var x = $0; x.cpu = (x.cpu * 10).rounded() / 10; return x }
+        return grouped.values.sorted { $0.mem > $1.mem }
     }
 
     /// `ps` grouped by app bundle, CPU as a share of the whole Mac. Used while the process feed is off.

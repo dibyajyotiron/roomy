@@ -14,7 +14,22 @@ import AppKit
 /// renders only while something moves.
 @MainActor
 final class RoomScene {
-    static let shared = RoomScene()
+    /// Import the bundled USD assets once. The window and its controls can appear while SceneKit decodes them.
+    private static let preparation = Task { @MainActor in
+        let directory = assets.appendingPathComponent("models")
+        let models = await Task.detached(priority: .userInitiated) {
+            let folders = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil,
+                                                                         options: .skipsHiddenFiles)) ?? []
+            var roots: [String: SCNNode] = [:]
+            for folder in folders {
+                roots[folder.lastPathComponent] = autoreleasepool { loadModel(in: folder) }
+            }
+            return roots
+        }.value
+        return RoomScene(models: models)
+    }
+
+    static var shared: RoomScene { get async { await preparation.value } }
 
     /// A kind of thing a scan finds. `removable` clutter goes in the bag; the rest is yours and stays.
     struct Bucket: Equatable {
@@ -92,7 +107,8 @@ final class RoomScene {
     /// Gaps on the bookcase where the strewn books belong: the left edge of a slot and its board, filled in order.
     private var shelfSpots: [SCNVector3] = []
 
-    private init() {
+    private init(models: [String: SCNNode]) {
+        self.models = models
         scene.background.contents = NSColor(white: 0.1, alpha: 1)
         buildRoom()
         buildBin()
@@ -110,13 +126,16 @@ final class RoomScene {
         return Bundle.main.resourceURL!.appendingPathComponent("Room")
     }()
 
-    private var models: [String: SCNNode] = [:]
+    private let models: [String: SCNNode]
 
     /// A scanned model at real size (metres), Y up, with its texture paths resolved. Loaded once; callers get clones
     /// that share geometry and materials.
     private func model(_ name: String) -> SCNNode {
-        if let m = models[name] { return m.clone() }
-        let dir = Self.assets.appendingPathComponent("models/\(name)")
+        models[name]?.clone() ?? SCNNode()
+    }
+
+    private nonisolated static func loadModel(in dir: URL) -> SCNNode {
+        let name = dir.lastPathComponent
         let root = SCNNode()
         if let s = try? SCNScene(url: dir.appendingPathComponent("\(name)_1k.usdc"), options: [.convertToYUp: true, .convertUnitsToMeters: 1.0]) {
             for c in s.rootNode.childNodes { root.addChildNode(c) }
@@ -140,8 +159,7 @@ final class RoomScene {
                 for p in [m.diffuse, m.normal, m.roughness, m.metalness] { p.mipFilter = .linear }
             }
         }
-        models[name] = root
-        return root.clone()
+        return root
     }
 
     /// The separate pieces inside a set (each postcard, each notepad), each re-centred to sit on the floor.
@@ -477,7 +495,7 @@ final class RoomScene {
         s.type = .spot
         s.castsShadow = true
         s.shadowMode = .forward
-        s.shadowSampleCount = 16
+        s.shadowSampleCount = 8
         s.shadowRadius = 9
         s.shadowMapSize = CGSize(width: 2048, height: 2048)
         s.shadowColor = NSColor(white: 0, alpha: 0.82)
@@ -541,7 +559,7 @@ final class RoomScene {
         c.focusDistance = 11.5
         c.fStop = 4.0
         c.apertureBladeCount = 7
-        c.focalBlurSampleCount = 12
+        c.focalBlurSampleCount = 4
         c.grainIntensity = 0.035
         c.grainScale = 1
         c.grainIsColored = false
@@ -1211,6 +1229,39 @@ final class RoomScene {
     }
 }
 
+private final class RoomViewport: SCNView {
+    private var screenObservers: [NSObjectProtocol] = []
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        let center = NotificationCenter.default
+        screenObservers.forEach(center.removeObserver)
+        screenObservers.removeAll()
+        guard let window else { return }
+        for (name, source) in [(NSWindow.didChangeScreenNotification, window as AnyObject?), (NSApplication.didChangeScreenParametersNotification, nil)] {
+            screenObservers.append(center.addObserver(forName: name, object: source, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.updateRefreshRate() }
+            })
+        }
+        updateRefreshRate()
+    }
+
+    deinit { screenObservers.forEach(NotificationCenter.default.removeObserver) }
+
+    private func updateRefreshRate() {
+        guard let window, let rate = window.screen?.maximumFramesPerSecond, rate > 0 else { return }
+        if rate != preferredFramesPerSecond { preferredFramesPerSecond = rate }
+        // At Retina resolution each point already has four image samples. Keep MSAA for 1× displays.
+        let sampling: SCNAntialiasingMode = window.backingScaleFactor >= 2 ? .none : .multisampling2X
+        if antialiasingMode != sampling { antialiasingMode = sampling }
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        updateRefreshRate()
+    }
+}
+
 /// The room as a SwiftUI view. It renders only while something moves.
 struct RoomSceneView: NSViewRepresentable {
     var room: RoomScene
@@ -1222,11 +1273,9 @@ struct RoomSceneView: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(room: room) }
 
     func makeNSView(context: Context) -> SCNView {
-        let v = SCNView(frame: .zero, options: [SCNView.Option.preferredRenderingAPI.rawValue: SCNRenderingAPI.metal.rawValue])
+        let v = RoomViewport(frame: .zero, options: [SCNView.Option.preferredRenderingAPI.rawValue: SCNRenderingAPI.metal.rawValue])
         v.scene = room.scene
         v.pointOfView = room.cameraNode
-        v.antialiasingMode = .multisampling2X
-        v.preferredFramesPerSecond = 60
         v.rendersContinuously = false
         v.isPlaying = false
         v.allowsCameraControl = false

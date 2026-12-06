@@ -7,7 +7,8 @@ struct RoomyApp: App {
 
     init() {
         if let what = UserDefaults.standard.string(forKey: "RoomyMoleSelfTest") { MoleCheck.selfTest(what) }
-        _model = State(initialValue: AppModel())
+        let model = AppModel()
+        _model = State(initialValue: model)
         #if DEBUG
         if let id = UserDefaults.standard.string(forKey: "RoomyLeftoverProbe") { LeftoverFinder.probe(id) }
         if let since = UserDefaults.standard.string(forKey: "RoomyReadCleanLog") { Mole.readCleanLogTest(since) }
@@ -17,15 +18,10 @@ struct RoomyApp: App {
         }
         if let dir = UserDefaults.standard.string(forKey: "RoomyRenderStory") {
             let dark = UserDefaults.standard.bool(forKey: "RoomyRenderDark")
-            DispatchQueue.main.async { MainActor.assumeIsolated { RoomRender.run(to: dir, dark: dark) } }
+            Task { await RoomRender.run(to: dir, dark: dark) }
         }
         #endif
-        // Testing aid: `open Roomy.app --args -RoomyAppearance light` (or dark) overrides the system appearance.
-        switch UserDefaults.standard.string(forKey: "RoomyAppearance") {
-        case "light": NSApplication.shared.appearance = NSAppearance(named: .aqua)
-        case "dark": NSApplication.shared.appearance = NSAppearance(named: .darkAqua)
-        default: break
-        }
+        model.appearance.apply()
     }
 
     var body: some Scene {
@@ -39,7 +35,7 @@ struct RoomyApp: App {
             }
         }
         .windowToolbarStyle(.unified(showsTitle: false))
-        .defaultSize(width: 1240, height: 800)
+        .defaultSize(width: 1240, height: 800 + OrbButton.clearance)
         .commands {
             CommandGroup(replacing: .newItem) {}
             CommandGroup(after: .appInfo) { UpdateMenuItem() }

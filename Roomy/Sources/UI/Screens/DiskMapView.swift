@@ -8,6 +8,8 @@ struct DiskMapView: View {
     @Environment(\.windowSize) var ws
     @State private var stack: [LensNode] = []
     @State private var kids: [LensNode] = []
+    @State private var lockReasons: [String: String] = [:]
+    @State private var loadID = UUID()
     @State private var hover: LensNode?
     @State private var picked: [String: LensNode] = [:]
     @State private var loading = false
@@ -35,7 +37,9 @@ struct DiskMapView: View {
                           note: items.isEmpty ? "Select items in the list, or right-click a bubble" : "Everything goes to the Trash, so you can put it back") { confirm = true }
             }
         }
-        .task(id: model.snap.lens?.bytes) { if stack.isEmpty, let r = model.snap.lens { await load([r]) } }
+        .task(id: model.snap.lens?.bytes) {
+            if let root = model.snap.lens { await load(stack.count <= 1 ? [root] : stack) }
+        }
         .confirmationDialog("Move \(picked.count) item\(picked.count == 1 ? "" : "s") to the Trash?", isPresented: $confirm) {
             Button("Move to Trash", role: .destructive) {
                 let items = Array(picked.values)
@@ -56,10 +60,23 @@ struct DiskMapView: View {
     // MARK: navigation
 
     func load(_ s: [LensNode]) async {
-        stack = s; hover = nil
         guard let n = s.last else { return }
+        let request = UUID()
+        loadID = request
+        stack = s; hover = nil
         loading = true
-        kids = n.path == "/" && n.other ? DiskMapEngine.macOSParts(of: n, storage: model.snap.storage) : await model.lensChildren(n)
+        kids = []
+        let children = n.path == "/" && n.other ? DiskMapEngine.macOSParts(of: n, storage: model.snap.storage) : await model.lensChildren(n)
+        guard loadID == request, !Task.isCancelled else { return }
+        // File identity checks touch the disk. Resolve them once per folder before enabling selection.
+        let reasons = await Task.detached(priority: .userInitiated) {
+            var result: [String: String] = [:]
+            for child in children { result[child.id] = Self.lockReason(child) }
+            return result
+        }.value
+        guard loadID == request, !Task.isCancelled else { return }
+        lockReasons = reasons
+        kids = children
         loading = false
     }
 
@@ -73,7 +90,9 @@ struct DiskMapView: View {
     func back() { Task { await load(Array(stack.dropLast())) } }
 
     /// Why an item can't be picked, or nil when it can.
-    func lock(_ n: LensNode) -> String? {
+    func lock(_ n: LensNode) -> String? { lockReasons[n.id] }
+
+    nonisolated private static func lockReason(_ n: LensNode) -> String? {
         if n.other { return n.path == "/" ? "macOS manages all of this. Open it to see the parts." : n.name == "Smaller items" ? "Many small items together. Open the folder to choose among them." : "macOS manages this." }
         switch n.cls {
         case .system, .hidden: return "Part of macOS. Shown so you know where the space goes."

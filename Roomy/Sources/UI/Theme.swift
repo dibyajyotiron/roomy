@@ -1,6 +1,20 @@
 import SwiftUI
 import AppKit
 
+enum AppAppearance: String, CaseIterable, Identifiable {
+    case system, light, dark
+    var id: Self { self }
+
+    @MainActor func apply() {
+        let app = NSApplication.shared
+        switch self {
+        case .system: app.appearance = nil
+        case .light: app.appearance = NSAppearance(named: .aqua)
+        case .dark: app.appearance = NSAppearance(named: .darkAqua)
+        }
+    }
+}
+
 /// A colour theme for the whole window: a wash behind the glass sidebar and content (deep in dark mode, soft in light
 /// mode), the accent every control uses, and the wall paint in Checkup's room. "System" keeps macOS's own look.
 struct Theme: Identifiable, Hashable {
@@ -78,7 +92,14 @@ enum Palette {
     static let warn = Color(nsColor: .systemOrange)
     static let bad = Color(nsColor: .systemRed)
     static let ink2 = Color(nsColor: .secondaryLabelColor)
-    static let ink3 = Color(nsColor: .tertiaryLabelColor)
+    // Row metadata and safety explanations are reading text, including on the brightest part of a dark ground.
+    static let ink3 = Color(nsColor: NSColor(name: nil) { appearance in
+        switch appearance.bestMatch(from: [.aqua, .darkAqua, .accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua]) {
+        case .accessibilityHighContrastDarkAqua: return NSColor(white: 1, alpha: 0.90)
+        case .darkAqua: return NSColor(white: 1, alpha: 0.74)
+        default: return .secondaryLabelColor
+        }
+    })
     static let hair = Color(nsColor: .separatorColor)
     static let fill = Color(nsColor: .quaternaryLabelColor).opacity(0.5)
     static let card = Color(nsColor: .controlBackgroundColor)

@@ -85,6 +85,34 @@ struct Snapshot: Codable {
     /// Your Trash, measured at scan time. Normal Mole Clean may empty it.
     var trashBytes: Int64?
 
+    fileprivate func pruningMissingFiles() -> Snapshot? {
+        var changed = false
+        func gone(_ path: String) -> Bool {
+            guard path.hasPrefix("/") || path.hasPrefix("~") else { return false }   // docker:…, mole:… aren't files
+            // lstat also finds dangling links. Keep entries the current permissions prevent us checking.
+            var info = stat()
+            guard lstat(Paths.expand(path), &info) != 0, errno == ENOENT || errno == ENOTDIR else { return false }
+            changed = true
+            return true
+        }
+        var s = self
+        for i in s.categories.indices { s.categories[i].items.removeAll { gone($0.path) } }
+        s.aiCare.clear.removeAll { gone($0.path) }
+        s.aiCare.held.removeAll { gone($0.path) }
+        s.aiCare.review.removeAll { gone($0.path) }
+        s.aiCare.worktrees.removeAll { gone($0.path) }
+        s.aiCare.cliTools.removeAll { gone($0.path) }
+        for i in s.aiCare.chats.indices { s.aiCare.chats[i].files.removeAll { gone($0.path) } }
+        s.aiCare.chats.removeAll { $0.files.isEmpty }
+        s.leftovers.removeAll { gone($0.path) }
+        s.largeFiles.removeAll { gone($0.path) }
+        s.installers.removeAll { gone($0.path) }
+        s.artifacts.removeAll { gone($0.path) }
+        return changed ? s : nil
+    }
+
+    var reviewableLargeBytes: Int64 { largeFiles.lazy.filter { !$0.isLocked }.reduce(0) { $0 + $1.bytes } }
+
     func category(_ key: String) -> CleanCategory? { categories.first { $0.key == key } }
 }
 
@@ -92,7 +120,9 @@ struct Snapshot: Codable {
 final class AppModel {
     enum Phase: Equatable { case idle, scanning, done }
 
-    var snap = Snapshot()
+    @ObservationIgnored private var pruneRevision: UInt64 = 0
+    @ObservationIgnored private var pruning = false
+    var snap = Snapshot() { didSet { pruneRevision &+= 1 } }
     var route: Route = .care { didSet { lastRoute[Area.of(route)] = route } }
     /// The module each area showed last, so the rail returns to it.
     var lastRoute: [Area: Route] = [:]
@@ -105,6 +135,12 @@ final class AppModel {
     let monitor = Monitor()
 
     private static let ud = UserDefaults.standard
+    var appearance = AppAppearance(rawValue: ud.string(forKey: "RoomyAppearance") ?? "") ?? .system {
+        didSet {
+            Self.ud.set(appearance.rawValue, forKey: "RoomyAppearance")
+            appearance.apply()
+        }
+    }
     var themeID = ud.string(forKey: "theme") ?? "plum" {
         didSet { Self.ud.set(themeID, forKey: "theme"); Theme.currentAccent = theme.accent ?? .accentColor; Theme.current = theme }
     }
@@ -145,40 +181,35 @@ final class AppModel {
     /// you in Finder. Runs after each clean and whenever Roomy comes to the front, so no list offers what isn't there.
     func pruneMissing() {
         guard !Demo.on else { return }
-        let fm = FileManager.default
-        func gone(_ path: String) -> Bool {
-            guard path.hasPrefix("/") || path.hasPrefix("~") else { return false }   // docker:…, mole:… aren't files
-            let p = Paths.expand(path)
-            return !fm.fileExists(atPath: p) && (try? fm.destinationOfSymbolicLink(atPath: p)) == nil
+        pruneRevision &+= 1
+        guard !pruning else { return }
+        pruning = true
+        Task {
+            defer { pruning = false }
+            while true {
+                let revision = pruneRevision, current = snap
+                let pruned = await Task.detached(priority: .utility) { current.pruningMissingFiles() }.value
+                // A scan, clean or another activation may have arrived while the disk was being checked.
+                guard revision == pruneRevision else { continue }
+                if let pruned {
+                    withAnimation(.smooth) { snap = pruned }
+                    save()
+                }
+                return
+            }
         }
-        func count(_ x: Snapshot) -> Int {
-            x.categories.reduce(0) { $0 + $1.items.count } + x.aiCare.clear.count + x.aiCare.held.count + x.aiCare.review.count
-                + x.aiCare.worktrees.count + x.aiCare.cliTools.count + x.aiCare.chats.reduce(0) { $0 + $1.files.count }
-                + x.leftovers.count + x.largeFiles.count + x.installers.count + x.artifacts.count
-        }
-        var s = snap
-        for i in s.categories.indices { s.categories[i].items.removeAll { gone($0.path) } }
-        s.aiCare.clear.removeAll { gone($0.path) }
-        s.aiCare.held.removeAll { gone($0.path) }
-        s.aiCare.review.removeAll { gone($0.path) }
-        s.aiCare.worktrees.removeAll { gone($0.path) }
-        s.aiCare.cliTools.removeAll { gone($0.path) }
-        for i in s.aiCare.chats.indices { s.aiCare.chats[i].files.removeAll { gone($0.path) } }
-        s.aiCare.chats.removeAll { $0.files.isEmpty }
-        s.leftovers.removeAll { gone($0.path) }
-        s.largeFiles.removeAll { gone($0.path) }
-        s.installers.removeAll { gone($0.path) }
-        s.artifacts.removeAll { gone($0.path) }
-        guard count(s) != count(snap) else { return }
-        withAnimation(.smooth) { snap = s }
-        save()
     }
 
     var theme: Theme { Theme.all.first { $0.id == themeID } ?? Theme.all[0] }
 
     private let file = Paths.support.appendingPathComponent("snapshot.json")
+    private let snapshotWrites = DispatchQueue(label: "app.roomy.snapshot", qos: .utility)
+    @ObservationIgnored private var terminationObserver: NSObjectProtocol?
 
     init() {
+        terminationObserver = NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [snapshotWrites] _ in
+            snapshotWrites.sync {}
+        }
         Theme.currentAccent = theme.accent ?? .accentColor
         Theme.current = theme
         let legacyProblems = MoleLegacySettings.recover(config: URL(fileURLWithPath: Mole.config), support: Paths.support)
@@ -237,9 +268,15 @@ final class AppModel {
         save()
     }
 
+    deinit {
+        if let terminationObserver { NotificationCenter.default.removeObserver(terminationObserver) }
+    }
+
     func save() {
         guard !Demo.on else { return }
-        if let d = try? JSONEncoder().encode(snap) { try? d.write(to: file, options: .atomic) }
+        snapshotWrites.async { [snap, file] in
+            if let data = try? JSONEncoder().encode(snap) { try? data.write(to: file, options: .atomic) }
+        }
     }
 
     // MARK: scanning
@@ -262,7 +299,7 @@ final class AppModel {
         finished = []
         running = Set(Self.steps.map(\.id))
         snap.leftovers = []
-        Task {
+        Task(priority: .utility) {
             snap.disk = ExtrasEngine.disk()
             snap.moleVersion = await Mole.version()
             async let cleanup: Void = step("cleanup") { await self.scanCleanup() }
@@ -442,7 +479,7 @@ final class AppModel {
         }
         refreshAccess()
         rescanning.insert(part)
-        Task {
+        Task(priority: .utility) {
             switch part {
             case "cleanup": await scanCleanup()
             case "apps": await scanApps()
@@ -461,7 +498,9 @@ final class AppModel {
 
     private func step(_ id: String, _ work: @escaping @MainActor () async -> Void) async {
         await work()
-        withAnimation(.snappy) { running.remove(id); finished.append(id); scannedParts.insert(Self.part(of: id)) }
+        running.remove(id)
+        finished.append(id)
+        scannedParts.insert(Self.part(of: id))
     }
 
     func lensContext() -> DiskMapEngine.Context {
@@ -649,7 +688,7 @@ final class AppModel {
         case .updates: return s.outdated.isEmpty ? nil : "\(s.outdated.count)"
         case .leftovers: let b = s.leftovers.filter { !$0.review }.reduce(0) { $0 + $1.bytes }; return b > 0 ? Fmt.bytes(b) : nil
         case .slimming: let b = s.languageFiles.reduce(0) { $0 + $1.bytes }; return b > 0 ? Fmt.bytes(b) : nil
-        case .large: let b = s.largeFiles.filter { !LargeFilesView.info($0).locked }.reduce(0) { $0 + $1.bytes }; return b > 0 ? Fmt.bytes(b) : nil
+        case .large: let b = s.reviewableLargeBytes; return b > 0 ? Fmt.bytes(b) : nil
         case .dups: let b = s.duplicates.reduce(0) { $0 + $1.wasted }; return b > 0 ? Fmt.bytes(b) : nil
         case .photos: return s.photos.isEmpty ? nil : "\(s.photos.count)"
         case .installers: let b = s.installers.reduce(0) { $0 + $1.bytes }; return b > 0 ? Fmt.bytes(b) : nil

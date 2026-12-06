@@ -102,18 +102,18 @@ enum Ground {
 
 /// The ground under everything: a mesh of the area's hue with a bloom of light in the upper right, a glow where the
 /// content sits and a deeper corner at the lower left, finished with a whisper of grain so the gradients never band.
-/// Deep in dark mode, luminous and pale in light mode. Areas crossfade into each other.
+/// Deep in dark mode, luminous and pale in light mode.
 struct AreaGround: View {
     var area: Area
     var theme: Theme = Theme.current
     @Environment(\.colorScheme) var scheme
     var body: some View {
         ZStack {
-            ForEach(["\(area.rawValue)·\(theme.id)"], id: \.self) { _ in layer(Ground.hue(area, theme)).transition(.opacity) }
+            layer(Ground.hue(area, theme))
             Image(nsImage: Grain.tile).resizable(resizingMode: .tile)
                 .opacity(scheme == .dark ? 0.05 : 0.035).blendMode(.overlay).allowsHitTesting(false)
         }
-        .animation(.smooth(duration: 0.6), value: "\(area.rawValue)·\(theme.id)")
+        .transaction { $0.animation = nil }
         .ignoresSafeArea()
     }
 
@@ -164,6 +164,7 @@ enum Grain {
 /// it in the area's colour and names it at once; the open area keeps its tile and its colour.
 struct IconRail: View {
     @Environment(AppModel.self) var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let current = Area.of(model.route)
@@ -180,6 +181,7 @@ struct IconRail: View {
         }
         .padding(.vertical, 12)
         .frame(width: 62)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: current)
         .background(alignment: .trailing) {
             // a hairline that fades out at both ends
             LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: Color.primary.opacity(0.12), location: 0.2),
@@ -189,7 +191,7 @@ struct IconRail: View {
         }
     }
 
-    func go(_ a: Area) { withAnimation(.smooth(duration: 0.38)) { model.route = model.lastRoute[a] ?? a.routes[0] } }
+    func go(_ a: Area) { model.route = model.lastRoute[a] ?? a.routes[0] }
 }
 
 struct RailItem: View {
@@ -312,7 +314,7 @@ struct DiskDial: View {
         let used = d.total > 0 ? Double(d.total - d.free) / Double(d.total) : 0
         let on = model.route == .storage
         let a = Area.storage
-        Button { withAnimation(.smooth(duration: 0.38)) { model.route = .storage } } label: {
+        Button { model.route = .storage } label: {
             ZStack {
                 RailTile(area: a, selected: on).opacity(on || hover ? 1 : 0)
                 Circle().stroke(Color.primary.opacity(0.14), lineWidth: 3.5).frame(width: 28, height: 28)
@@ -342,22 +344,25 @@ struct DiskDial: View {
 struct AreaList: View {
     @Environment(AppModel.self) var model
     @Environment(\.windowSize) var ws
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var area: Area
     @Namespace private var ns
 
     var body: some View {
-        if ws.compact { compactList } else { fullList }
+        Group {
+            if ws.compact { compactList } else { fullList }
+        }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: model.route)
     }
 
     /// Compact width: the modules as a column of their icons, named (with their count) on hover like the rail, so the
     /// screen keeps about 170pt more for its content.
     var compactList: some View {
         VStack(spacing: 4) {
-            ForEach(Array(area.routes.enumerated()), id: \.element) { i, r in
+            ForEach(area.routes) { r in
                 CompactAreaRow(route: r, selected: model.route == r, badge: model.badge(for: r), ns: ns) {
-                    withAnimation(.smooth(duration: 0.3)) { model.route = r }
+                    model.route = r
                 }
-                .modifier(RiseIn(delay: Double(i) * 0.03))
             }
             Spacer(minLength: 0)
         }
@@ -371,7 +376,7 @@ struct AreaList: View {
             Text(area.blurb).font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 .padding(.top, 3).padding(.bottom, 16)
             VStack(spacing: 3) {
-                ForEach(Array(area.routes.enumerated()), id: \.element) { i, r in row(r).modifier(RiseIn(delay: Double(i) * 0.03)) }
+                ForEach(area.routes) { r in row(r) }
             }
             Spacer(minLength: 0)
         }
@@ -381,7 +386,7 @@ struct AreaList: View {
 
     func row(_ r: Route) -> some View {
         let on = model.route == r
-        return Button { withAnimation(.smooth(duration: 0.3)) { model.route = r } } label: {
+        return Button { model.route = r } label: {
             HStack(spacing: 11) {
                 LiquidIcon(route: r, size: 32, interactive: false)
                 Text(r.title).font(.system(size: 13.5, weight: on ? .semibold : .medium)).lineLimit(1)
@@ -407,22 +412,88 @@ struct AreaList: View {
     }
 }
 
-/// Finds the window a view lives in, once it has one.
-struct WindowReader: NSViewRepresentable {
-    var onWindow: (NSWindow) -> Void
-    func makeNSView(context: Context) -> NSView {
-        let v = Probe()
-        v.onWindow = onWindow
-        return v
+/// Keeps the desktop visible around the overhanging orb and tracks the space available in full screen.
+struct MainWindowSurface: NSViewRepresentable {
+    @Binding var isFullScreen: Bool
+    var hasOrb: Bool
+
+    func makeNSView(context: Context) -> Probe {
+        let probe = Probe()
+        probe.changed = { isFullScreen = $0 }
+        probe.addTrackingArea(NSTrackingArea(rect: .zero, options: [.inVisibleRect, .activeAlways, .mouseEnteredAndExited, .mouseMoved],
+                                             owner: probe, userInfo: nil))
+        return probe
     }
-    func updateNSView(_ v: NSView, context: Context) {
-        if let w = v.window { onWindow(w) }
+
+    func updateNSView(_ view: Probe, context: Context) {
+        if view.hasOrb != hasOrb {
+            view.hasOrb = hasOrb
+            view.updatePointer()
+        }
     }
+
     final class Probe: NSView {
-        var onWindow: ((NSWindow) -> Void)?
+        var changed: ((Bool) -> Void)?
+        var hasOrb = false
+        private weak var passingWindow: NSWindow?
+        private var monitors: [Any] = []
+
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            if let w = window { onWindow?(w) }
+            restoreInput()
+            let center = NotificationCenter.default
+            center.removeObserver(self)
+            guard let window else { return }
+            for name in [NSWindow.didEnterFullScreenNotification, NSWindow.didExitFullScreenNotification] {
+                center.addObserver(self, selector: #selector(syncWindow), name: name, object: window)
+            }
+            for name in [NSWindow.willCloseNotification, NSWindow.didMiniaturizeNotification] {
+                center.addObserver(self, selector: #selector(restoreInput), name: name, object: window)
+            }
+            DispatchQueue.main.async { [weak self] in self?.syncWindow() }
+        }
+
+        @objc private func syncWindow() {
+            guard let window else { return }
+            // AppKit casts a rectangular frame shadow even when SwiftUI's lower margin is clear.
+            if window.hasShadow { window.hasShadow = false }
+            if window.isOpaque { window.isOpaque = false }
+            changed?(window.styleMask.contains(.fullScreen))
+            updatePointer()
+        }
+
+        override func mouseEntered(with event: NSEvent) { updatePointer() }
+        override func mouseExited(with event: NSEvent) { updatePointer() }
+        override func mouseMoved(with event: NSEvent) { updatePointer() }
+
+        func updatePointer() {
+            guard let window, window.isVisible, !window.inLiveResize, !window.styleMask.contains(.fullScreen), window.attachedSheet == nil else {
+                restoreInput()
+                return
+            }
+            let p = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+            let onOrb = hasOrb && hypot(p.x - bounds.midX, p.y - bounds.maxY) <= OrbButton.diameter / 2
+            guard bounds.contains(p), !onOrb else { restoreInput(); return }
+            guard passingWindow == nil else { return }
+
+            // A titled window intercepts clicks even in clear pixels. Let the desktop receive them.
+            // While it does, pointer motion in either app tells us when to restore the button.
+            let motion: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged]
+            guard let outside = NSEvent.addGlobalMonitorForEvents(matching: motion, handler: { [weak self] _ in self?.updatePointer() }) else { return }
+            let inside = NSEvent.addLocalMonitorForEvents(matching: motion) { [weak self] event in
+                self?.updatePointer()
+                return event
+            }
+            monitors = [outside, inside].compactMap { $0 }
+            passingWindow = window
+            window.ignoresMouseEvents = true
+        }
+
+        @objc private func restoreInput() {
+            passingWindow?.ignoresMouseEvents = false
+            passingWindow = nil
+            for monitor in monitors { NSEvent.removeMonitor(monitor) }
+            monitors.removeAll()
         }
     }
 }

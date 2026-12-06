@@ -4,15 +4,44 @@ import AppKit
 struct RootView: View {
     @Environment(AppModel.self) var model
     @Environment(\.openWindow) var openWindow
-    @Environment(\.accessibilityReduceMotion) var reduceMotion
+
+    @State private var orb = OrbState()
+    @State private var fullScreen = false
+    private var orbInset: CGFloat { fullScreen ? OrbButton.clearance : 0 }
 
     var body: some View {
         GeometryReader { g in
-            content.environment(\.windowSize, WindowSize(width: g.size.width, height: g.size.height))
+            let margin = fullScreen ? 0 : OrbButton.clearance
+            let height = max(0, g.size.height - margin)
+            let corner: CGFloat = fullScreen ? 0 : 16
+            ZStack(alignment: .bottom) {
+                content
+                    .environment(\.windowSize, WindowSize(width: g.size.width, height: height - orbInset))
+                    .frame(width: g.size.width, height: height)
+                    .overlay(alignment: .bottom) {
+                        if orb.visible { OrbGlow(state: orb).offset(y: -orbInset) }
+                    }
+                    .clipShape(UnevenRoundedRectangle(bottomLeadingRadius: corner, bottomTrailingRadius: corner))
+                    .padding(.bottom, margin)
+
+                if orb.visible {
+                    OrbButton(state: orb)
+                        .frame(width: OrbButton.diameter, height: OrbButton.diameter)
+                        .padding(.bottom, OrbButton.clearance - OrbButton.diameter / 2)
+                }
+            }
+            .environment(orb)
         }
         .ignoresSafeArea()
         .frame(minWidth: 940, minHeight: 600)
+        .containerBackground(.clear, for: .window)
+        .windowToolbarFullScreenVisibility(.onHover)
+        .background(alignment: .bottom) {
+            MainWindowSurface(isFullScreen: $fullScreen, hasOrb: orb.visible)
+                .frame(height: OrbButton.clearance)
+        }
         .onAppear { model.openMainWindow = { [openWindow] in openWindow(id: "main") } }
+        .task { await LiquidIcon.warmPreviews() }
     }
 
     @ViewBuilder var content: some View {
@@ -21,40 +50,29 @@ struct RootView: View {
             AreaGround(area: area, theme: model.theme)
             // Checkup's room runs under everything, rail included; every other area sits beside its list.
             if area == .checkup {
-                // The room fades in rather than blurring: a blur over a live 3D view costs a second of frames.
-                CheckupView().transition(.opacity.animation(.easeOut(duration: 0.3)))
+                CheckupView(bottomInset: orbInset)
             } else {
                 HStack(spacing: 0) {
                     Color.clear.frame(width: 80)
                     if area.routes.count > 1 {
-                        AreaList(area: area).id(area).transition(.opacity.combined(with: .offset(x: -14)))
+                        AreaList(area: area).id(area)
                     }
                     GeometryReader { geo in
                         Detail(route: model.route)
                             // Lists scroll on under the footer and the orb, and end clear of them.
                             .contentMargins(.bottom, 84, for: .scrollContent)
                             .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
-                            .id("\(model.route.rawValue)·\(model.themeID)")
-                            .transition(swap)
+                            // A separate Settings window can recolor the active module. Keep the
+                            // Settings form itself mounted while a theme swatch is being selected.
+                            .id(model.route == .settings ? model.route.rawValue : "\(model.route.rawValue)·\(model.themeID)")
                     }
                 }
-                .transition(swap)
+                .padding(.bottom, orbInset)
             }
             IconRail().padding(.leading, 9).padding(.top, 64).padding(.bottom, 14)
         }
-        .animation(.smooth(duration: 0.38), value: model.route)
-        .overlay(alignment: .bottom) {
-            ZStack(alignment: .bottom) {
-                InWindowGlow(state: OrbPanel.shared.state)
-                InWindowOrb(state: OrbPanel.shared.state)
-            }
-        }
-        .ignoresSafeArea()
-        .background(WindowReader { OrbPanel.shared.attach(to: $0) })
         .onAppear { syncOrb() }
-        // Again on the next turn: a scan's last step can render on its own before the phase it ends with is set,
-        // and the orb must not stay on "100%".
-        .onChange(of: orbKey) { syncOrb(); Task { @MainActor in syncOrb() } }
+        .onChange(of: orbKey) { syncOrb() }
         .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
         .overlay(alignment: model.route == .care ? .top : .bottom) { ToastView() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in model.refreshAccess() }
@@ -78,15 +96,13 @@ struct RootView: View {
     /// The orb on every screen but Checkup (which drives its own): the screen's footer action when something is
     /// selected, otherwise a scan of what the screen shows; a spinner while either runs.
     func syncOrb() {
-        let orb = OrbPanel.shared, s = orb.state, r = model.route
-        // The orb never moves: centred on the window's bottom edge on every screen. Checkup sets its own words; until
-        // it does, the orb already reads Scan there rather than the last screen's action.
-        guard r != .care else { if model.phase == .idle { s.title = "Scan"; s.progress = nil; s.busy = false }; return }
+        let r = model.route, s = orb
+        guard r != .care else { return }
         s.tint = Ground.tint(Area.of(r), model.theme)
         s.progress = nil; s.busy = false; s.enabled = true
         if model.phase == .scanning {
             let p = Double(model.finished.count) / Double(AppModel.steps.count)
-            s.title = "\(Int(p * 100))%"; s.progress = p; s.help = "Scanning"
+            s.title = "\(Int(p * 100))%"; s.progress = p; s.help = "Scanning"; s.action = {}
         } else if model.isCleaning || model.isRescanning(r) {
             s.busy = true; s.enabled = false; s.title = ""; s.help = "Working…"
         } else if let f = model.footer, f.route == r {
@@ -98,17 +114,11 @@ struct RootView: View {
             s.help = model.phase == .scanning ? "A Checkup scan is running" : "Scan \(r.title) again (⇧⌘R)"
             s.action = { [model] in model.rescan(model.route) }
         } else {
-            orb.show(false); return
+            orb.visible = false; return
         }
-        orb.show(true)
+        orb.visible = true
     }
 
-    /// Screens arrive out of a soft blur and leave quickly, so two layouts never ghost over each other.
-    var swap: AnyTransition {
-        reduceMotion ? .opacity
-            : .asymmetric(insertion: AnyTransition(.blurReplace).combined(with: .scale(scale: 0.985)),
-                          removal: .opacity.animation(.easeOut(duration: 0.12)))
-    }
 }
 
 /// ⇧⌘R scans again what the screen shows; the orb does the same with a click.

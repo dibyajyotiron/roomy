@@ -97,6 +97,10 @@ struct LargeFile: Codable, Identifiable, Hashable {
     var modified: Date?
     var isPackage = false
     var insideAppData = false
+
+    var isLocked: Bool {
+        path.hasSuffix(".photoslibrary") || insideAppData || (!isPackage && !CleanupEngine.isUserFile(Paths.expand(path)))
+    }
 }
 
 struct LensNode: Codable, Identifiable, Hashable {

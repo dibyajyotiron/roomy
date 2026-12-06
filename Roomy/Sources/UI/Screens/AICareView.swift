@@ -39,7 +39,7 @@ struct AICareView: View {
             else {
                 toolStrip
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 0) {
+                    VStack(alignment: .leading, spacing: 0) {
                         group("Clear safely", "Caches and temporary files are rebuilt when needed. Old versions are builds a newer one replaced.", f(care.clear, \.tool)) { i in
                             row(i, id: "ai:" + i.path)
                         }

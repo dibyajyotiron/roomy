@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.7
+
+- The violet Checkup button now extends below the window, with a transparent surround. Fullscreen Checkup fills the top edge.
+- Choose System, Light or Dark appearance in Settings, independently of the room theme. Section labels, controls and scan results adapt across all eight themes.
+- Navigation and live scans do less work on the main thread. The room follows the display refresh rate, and the Disk Map stops animating when its bubbles settle.
+
 ## 0.2.6
 
 - Security: constrain subprocess environments and cached cleanup commands, and use only the bundled cleaning engine.

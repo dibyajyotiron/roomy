@@ -49,9 +49,11 @@ enum Shell {
         guard let exe = executable.hasPrefix("/") ? executable : which(executable) else {
             return Result(output: "", status: 127)
         }
+        let background = Task.currentPriority <= .utility
         return await withCheckedContinuation { cont in
-            DispatchQueue.global(qos: .userInitiated).async {
+            DispatchQueue.global(qos: background ? .utility : .userInitiated).async {
                 let p = Process()
+                p.qualityOfService = background ? .utility : .userInitiated
                 p.executableURL = URL(fileURLWithPath: exe)
                 p.arguments = arguments
                 p.environment = environment ?? baseEnvironment

@@ -9,9 +9,17 @@ struct SettingsView: View {
             ScreenHeader(icon: .settings, title: "Settings", subtitle: "Theme, safety and permissions.")
             Form {
                 Section {
-                    HStack(spacing: 12) {
+                    Picker("Appearance", selection: $model.appearance) {
+                        ForEach(AppAppearance.allCases) { appearance in
+                            Text(appearance.rawValue.capitalized).tag(appearance)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                }
+                Section {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 76, maximum: 94), spacing: 8)], alignment: .leading, spacing: 8) {
                         ForEach(Theme.all) { t in
-                            Button { withAnimation(.smooth(duration: 0.5)) { model.themeID = t.id } } label: {
+                            Button { model.themeID = t.id } label: {
                                 VStack(spacing: 6) {
                                     ThemeSwatch(theme: t, selected: model.themeID == t.id)
                                     Text(t.name).font(.system(size: 11)).foregroundStyle(model.themeID == t.id ? .primary : .secondary)

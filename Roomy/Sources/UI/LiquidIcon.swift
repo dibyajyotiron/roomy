@@ -19,53 +19,26 @@ struct LiquidIcon: View {
     @State private var hoverStart = Date()
 
     var body: some View {
-        let st = LiquidStyle.of(route)
-        TimelineView(.animation(paused: !hovering || reduceMotion)) { tl in
-            let ripple = hovering && !reduceMotion ? phase + tl.date.timeIntervalSince(hoverStart) * 2.4 : phase
-            let shape = Pebble(seed: st.seed, phase: ripple, amount: st.seed.amount * (hovering ? 1.6 : 1))
-            let glyph = Image(systemName: LiquidStyle.solid(symbol ?? route.symbol)).font(.system(size: size * 0.36, weight: .bold))
-            ZStack {
-                // coloured light passing through the glass onto the surface below, and a neutral contact shadow
-                shape.fill(st.mid).blur(radius: size * 0.14).opacity(0.55).scaleEffect(0.9).offset(y: size * 0.14)
-                Ellipse().fill(.black.opacity(0.26)).frame(width: size * 0.6, height: size * 0.1).blur(radius: size * 0.04).offset(y: size * 0.44)
-                // the slab's side wall: darker glass, catching light along its lower edge
-                shape.fill(LinearGradient(colors: [st.deep, st.deep.mix(with: .black, by: 0.5)], startPoint: .top, endPoint: .bottom))
-                    .offset(y: size * 0.06)
-                shape.stroke(st.light.opacity(0.7), lineWidth: max(0.6, size * 0.014))
-                    .mask(LinearGradient(colors: [.clear, .white], startPoint: UnitPoint(x: 0.5, y: 0.55), endPoint: .bottom))
-                    .offset(y: size * 0.06)
-                // the face: clear coloured glass with depth
-                ZStack {
-                    shape.fill(RadialGradient(colors: [st.light.mix(with: .white, by: 0.3), st.mid, st.deep],
-                                              center: UnitPoint(x: 0.36 - tilt.width * 0.12, y: 0.24 - tilt.height * 0.12),
-                                              startRadius: 0, endRadius: size * 0.66))
-                    // light gathering at the far edge, as it does in thick glass
-                    shape.fill(RadialGradient(colors: [st.light.opacity(0.95), st.light.opacity(0)], center: UnitPoint(x: 0.62 - tilt.width * 0.2, y: 1.02),
-                                              startRadius: 0, endRadius: size * 0.5)).blendMode(.screen)
-                    // the glass's thickness bending the light: a darker band inside the edge, a fine bright line within it
-                    shape.stroke(st.deep.opacity(0.6), lineWidth: size * 0.11).blur(radius: size * 0.045)
-                    shape.stroke(st.light.opacity(0.4), lineWidth: max(0.5, size * 0.01)).scaleEffect(0.8).blur(radius: 0.4)
-                    // a soft sheen across the top, sliding opposite the tilt
-                    Ellipse().fill(LinearGradient(colors: [.white.opacity(0.62), .white.opacity(0)], startPoint: .top, endPoint: .bottom))
-                        .frame(width: size * 0.64, height: size * 0.32).blur(radius: size * 0.02)
-                        .offset(x: -size * 0.05 - tilt.width * size * 0.1, y: -size * 0.25 - tilt.height * size * 0.08)
-                }
-                .clipShape(shape)
-                // specular rim: brightest along the top, coloured light along the bottom
-                shape.stroke(LinearGradient(stops: [.init(color: .white.opacity(0.95), location: 0), .init(color: .white.opacity(0.1), location: 0.42),
-                                                    .init(color: st.light.opacity(0.85), location: 1)], startPoint: .top, endPoint: .bottom),
-                             lineWidth: max(0.8, size * 0.022))
-                // the emblem: frosted and moulded, with its own thickness and a soft shadow on the glass under it
-                ZStack {
-                    glyph.foregroundStyle(st.deep.mix(with: .black, by: 0.4).opacity(0.6)).blur(radius: size * 0.025).offset(y: size * 0.05)
-                    glyph.foregroundStyle(st.light.mix(with: st.deep, by: 0.25)).offset(y: size * 0.022)
-                    glyph.foregroundStyle(LinearGradient(colors: [.white, st.light.mix(with: .white, by: 0.65)], startPoint: .top, endPoint: .bottom))
-                    glyph.foregroundStyle(.white).mask(LinearGradient(colors: [.white, .clear], startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.3)))
-                        .opacity(0.8)
-                }
-                .offset(x: tilt.width * size * 0.06, y: tilt.height * size * 0.05 - size * 0.01)
+        let style = LiquidStyle.of(route)
+        Group {
+            if interactive {
+                interactiveIcon(style)
+            } else {
+                restingIcon(style)
             }
-            .frame(width: size, height: size)
+        }
+        .accessibilityHidden(true)
+    }
+
+    private func interactiveIcon(_ st: LiquidStyle) -> some View {
+        TimelineView(.animation(paused: !hovering || reduceMotion)) { tl in
+            if !hovering && phase == 0 {
+                restingIcon(st)
+            } else {
+                let ripple = hovering && !reduceMotion ? phase + tl.date.timeIntervalSince(hoverStart) * 2.4 : phase
+                let shape = Pebble(seed: st.seed, phase: ripple, amount: st.seed.amount * (hovering ? 1.6 : 1))
+                artwork(st, shape: shape, tilt: tilt)
+            }
         }
         .rotation3DEffect(.degrees(Double(hypot(tilt.width, tilt.height)) * 16), axis: (x: -tilt.height, y: tilt.width, z: 0), perspective: 0.55)
         .keyframeAnimator(initialValue: Jelly(), trigger: bounce) { content, j in
@@ -77,7 +50,6 @@ struct LiquidIcon: View {
         .scaleEffect(hovering ? 1.06 : 1)
         .contentShape(Rectangle())
         .onContinuousHover { p in
-            guard interactive else { return }
             switch p {
             case .active(let pt):
                 if !hovering { hoverStart = Date(); hovering = true; if !reduceMotion { bounce += 1 } }
@@ -88,9 +60,89 @@ struct LiquidIcon: View {
                 withAnimation(.spring(response: 0.55, dampingFraction: 0.45)) { hovering = false; tilt = .zero }
             }
         }
-        .simultaneousGesture(TapGesture().onEnded { if interactive && !reduceMotion { bounce += 1 } })
+        .simultaneousGesture(TapGesture().onEnded { if !reduceMotion { bounce += 1 } })
         .animation(.spring(response: 0.4, dampingFraction: 0.55), value: hovering)
-        .accessibilityHidden(true)
+    }
+
+    // Small module icons use the same fixed paints in every appearance. Keep one Retina image per
+    // route so switching sections doesn't rebuild the glass layers, shadows and glyph masks.
+    @MainActor private static var previews: [Route: CGImage] = [:]
+    @MainActor static func warmPreviews() async {
+        for route in Route.allCases where previews[route] == nil {
+            do { try await Task.sleep(for: .milliseconds(24)) } catch { return }
+            _ = preview(route)
+        }
+    }
+
+    @MainActor private static func preview(_ route: Route) -> CGImage? {
+        if let image = previews[route] { return image }
+        let icon = LiquidIcon(route: route, size: 64, interactive: false)
+        let renderer = ImageRenderer(content: icon.stillArtwork(LiquidStyle.of(route)).padding(16))
+        renderer.scale = 2
+        let image = renderer.cgImage
+        previews[route] = image
+        return image
+    }
+
+    @ViewBuilder private func restingIcon(_ style: LiquidStyle) -> some View {
+        if size <= 64, symbol == nil, let image = Self.preview(route) {
+            Image(decorative: image, scale: 2).resizable().interpolation(.high)
+                .frame(width: size * 1.5, height: size * 1.5)
+                .frame(width: size, height: size)
+        } else {
+            stillArtwork(style)
+        }
+    }
+
+    private func stillArtwork(_ style: LiquidStyle) -> some View {
+        let shape = Pebble(seed: style.seed, phase: 0, amount: style.seed.amount)
+        return artwork(style, shape: shape.path(in: CGRect(x: 0, y: 0, width: size, height: size)), tilt: .zero)
+    }
+
+    private func artwork(_ st: LiquidStyle, shape: some Shape, tilt: CGSize) -> some View {
+        let glyph = Image(systemName: LiquidStyle.solid(symbol ?? route.symbol)).font(.system(size: size * 0.36, weight: .bold))
+        return ZStack {
+            // coloured light passing through the glass onto the surface below, and a neutral contact shadow
+            shape.fill(st.mid).blur(radius: size * 0.14).opacity(0.55).scaleEffect(0.9).offset(y: size * 0.14)
+            Ellipse().fill(.black.opacity(0.26)).frame(width: size * 0.6, height: size * 0.1).blur(radius: size * 0.04).offset(y: size * 0.44)
+            // the slab's side wall: darker glass, catching light along its lower edge
+            shape.fill(LinearGradient(colors: [st.deep, st.deep.mix(with: .black, by: 0.5)], startPoint: .top, endPoint: .bottom))
+                .offset(y: size * 0.06)
+            shape.stroke(st.light.opacity(0.7), lineWidth: max(0.6, size * 0.014))
+                .mask(LinearGradient(colors: [.clear, .white], startPoint: UnitPoint(x: 0.5, y: 0.55), endPoint: .bottom))
+                .offset(y: size * 0.06)
+            // the face: clear coloured glass with depth
+            ZStack {
+                shape.fill(RadialGradient(colors: [st.light.mix(with: .white, by: 0.3), st.mid, st.deep],
+                                          center: UnitPoint(x: 0.36 - tilt.width * 0.12, y: 0.24 - tilt.height * 0.12),
+                                          startRadius: 0, endRadius: size * 0.66))
+                // light gathering at the far edge, as it does in thick glass
+                shape.fill(RadialGradient(colors: [st.light.opacity(0.95), st.light.opacity(0)], center: UnitPoint(x: 0.62 - tilt.width * 0.2, y: 1.02),
+                                          startRadius: 0, endRadius: size * 0.5)).blendMode(.screen)
+                // the glass's thickness bending the light: a darker band inside the edge, a fine bright line within it
+                shape.stroke(st.deep.opacity(0.6), lineWidth: size * 0.11).blur(radius: size * 0.045)
+                shape.stroke(st.light.opacity(0.4), lineWidth: max(0.5, size * 0.01)).scaleEffect(0.8).blur(radius: 0.4)
+                // a soft sheen across the top, sliding opposite the tilt
+                Ellipse().fill(LinearGradient(colors: [.white.opacity(0.62), .white.opacity(0)], startPoint: .top, endPoint: .bottom))
+                    .frame(width: size * 0.64, height: size * 0.32).blur(radius: size * 0.02)
+                    .offset(x: -size * 0.05 - tilt.width * size * 0.1, y: -size * 0.25 - tilt.height * size * 0.08)
+            }
+            .clipShape(shape)
+            // specular rim: brightest along the top, coloured light along the bottom
+            shape.stroke(LinearGradient(stops: [.init(color: .white.opacity(0.95), location: 0), .init(color: .white.opacity(0.1), location: 0.42),
+                                                .init(color: st.light.opacity(0.85), location: 1)], startPoint: .top, endPoint: .bottom),
+                         lineWidth: max(0.8, size * 0.022))
+            // the emblem: frosted and moulded, with its own thickness and a soft shadow on the glass under it
+            ZStack {
+                glyph.foregroundStyle(st.deep.mix(with: .black, by: 0.4).opacity(0.6)).blur(radius: size * 0.025).offset(y: size * 0.05)
+                glyph.foregroundStyle(st.light.mix(with: st.deep, by: 0.25)).offset(y: size * 0.022)
+                glyph.foregroundStyle(LinearGradient(colors: [.white, st.light.mix(with: .white, by: 0.65)], startPoint: .top, endPoint: .bottom))
+                glyph.foregroundStyle(.white).mask(LinearGradient(colors: [.white, .clear], startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.3)))
+                    .opacity(0.8)
+            }
+            .offset(x: tilt.width * size * 0.06, y: tilt.height * size * 0.05 - size * 0.01)
+        }
+        .frame(width: size, height: size)
     }
 
     struct Jelly { var x: CGFloat = 1; var y: CGFloat = 1 }

@@ -101,11 +101,23 @@ func diskSize(_ path: String) -> Int64 {
     return DirectorySizer().measure(p).bytes
 }
 
-func diskSizes(_ paths: [String]) async -> [String: Int64] {
-    await withTaskGroup(of: (String, Int64).self) { g in
-        for p in paths { g.addTask { (p, diskSize(p)) } }
-        var out: [String: Int64] = [:]
-        for await (p, b) in g { out[p] = b }
-        return out
+/// Limit simultaneous directory walks, file reads and image decodes during a scan.
+/// Results arrive in completion order and callers associate them with their paths.
+func scanFiles<Input: Sendable, Result: Sendable>(_ inputs: [Input], _ read: @escaping @Sendable (Input) -> Result) async -> [Result] {
+    let limit = min(4, max(1, ProcessInfo.processInfo.activeProcessorCount / 2))
+    return await withTaskGroup(of: Result.self) { group in
+        var results: [Result] = []
+        results.reserveCapacity(inputs.count)
+        for (index, input) in inputs.enumerated() {
+            if index >= limit, let finished = await group.next() { results.append(finished) }
+            group.addTask(priority: .utility) { autoreleasepool { read(input) } }
+        }
+        for await finished in group { results.append(finished) }
+        return results
     }
+}
+
+func diskSizes(_ paths: [String]) async -> [String: Int64] {
+    let sizes = await scanFiles(paths) { ($0, diskSize($0)) }
+    return Dictionary(sizes, uniquingKeysWith: { _, latest in latest })
 }

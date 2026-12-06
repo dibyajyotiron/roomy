@@ -41,12 +41,15 @@ enum CirclePack {
         circles[0].x = -circles[1].r; circles[1].x = circles[0].r; circles[1].y = 0
         if n > 2 {
             place(circles[1], circles[0], circles[2])
-            var a = Node(circles[0]), b = Node(circles[1]), c = Node(circles[2])
+            let nodes = circles.map(Node.init)
+            // Break every link, including nodes removed from the front of the chain.
+            defer { for node in nodes { node.next = nil; node.prev = nil } }
+            var a = nodes[0], b = nodes[1], c = nodes[2]
             a.next = b; c.prev = b; b.next = c; a.prev = c; c.next = a; b.prev = a
             var i = 3
             pack: while i < n {
                 place(a.c, b.c, circles[i])
-                c = Node(circles[i])
+                c = nodes[i]
                 var j = b.next!, k = a.prev!, sj = b.c.r, sk = a.c.r
                 repeat {
                     if sj <= sk {

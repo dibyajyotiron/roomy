@@ -56,7 +56,7 @@ struct CheckupReview: View {
 
     func groupCard(_ g: Group) -> some View {
         let expanded = open.contains(g.id)
-        return VStack(spacing: 0) {
+        return LazyVStack(spacing: 0) {
             Button { withAnimation(.snappy) { if expanded { open.remove(g.id) } else { open.insert(g.id) } } } label: {
                 HStack(spacing: 12) {
                     VStack(alignment: .leading, spacing: 2) {
