@@ -7,6 +7,8 @@ import AppKit
 struct MenuBarPanel: View {
     @Environment(AppModel.self) var model
     @Environment(\.openWindow) var openWindow
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage("activityResource") private var activityResource = Resource.cpu.rawValue
 
     func open(_ r: Route) {
         model.route = r
@@ -20,7 +22,10 @@ struct MenuBarPanel: View {
             HealthHeader()
             Grid(horizontalSpacing: 8, verticalSpacing: 8) {
                 GridRow { CPUTile().onTap { open(.status) }; GPUTile().onTap { open(.status) } }
-                GridRow { MemoryTile().onTap { open(.status) }; DiskTile().onTap { open(.storage) } }
+                GridRow {
+                    MemoryTile(open: openMemory)
+                    DiskTile().onTap { open(.storage) }
+                }
                 GridRow { NetworkTile().onTap { open(.status) }; FanTile() }
             }
             if m.battery.present { BatteryStrip() }
@@ -38,6 +43,12 @@ struct MenuBarPanel: View {
         .frame(width: 360)
         .onAppear { m.watch(); if !Demo.on { model.snap.disk = ExtrasEngine.disk() } }
         .onDisappear { m.unwatch() }
+    }
+
+    private func openMemory() {
+        activityResource = Resource.memory.rawValue
+        dismiss()
+        open(.status)
     }
 }
 
@@ -108,26 +119,36 @@ private struct Tile<Picture: View>: View {
     var caption: String
     /// A small action in the tile's corner (Free Up), with what it last did.
     var action: (title: String, busy: Bool, run: () -> Void)? = nil
+    var open: (() -> Void)? = nil
     @ViewBuilder var picture: () -> Picture
 
     var body: some View {
+        ZStack(alignment: .topTrailing) {
+            if let open { tile.onTap(open) } else { tile }
+            if let action {
+                Button(action: action.run) {
+                    HStack(spacing: 4) {
+                        if action.busy { ProgressView().controlSize(.mini) }
+                        Text(action.title).font(.system(size: 11, weight: .semibold)).fixedSize()
+                    }
+                    .padding(.horizontal, 7).frame(height: 22)
+                    .background(Capsule().fill(Palette.accent.opacity(0.16)))
+                    .foregroundStyle(Palette.accent)
+                }
+                .buttonStyle(.plain).disabled(action.busy)
+                .accessibilityLabel("\(action.title) \(title)").padding(10)
+            }
+        }
+        .accessibilityElement(children: action == nil ? .combine : .contain)
+    }
+
+    private var tile: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 5) {
                 Image(systemName: symbol).font(.system(size: 11, weight: .semibold)).foregroundStyle(Palette.accent).frame(width: 14)
                 Text(title).font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary).lineLimit(1)
                 Spacer(minLength: 4)
-                if let action {
-                    Button(action: action.run) {
-                        HStack(spacing: 4) {
-                            if action.busy { ProgressView().controlSize(.mini) }
-                            Text(action.title).font(.system(size: 11, weight: .semibold)).fixedSize()
-                        }
-                        .padding(.horizontal, 9).frame(height: 22)
-                        .background(Capsule().fill(Palette.accent.opacity(0.16)))
-                        .foregroundStyle(Palette.accent)
-                    }
-                    .buttonStyle(.plain).disabled(action.busy)
-                } else if let tag { Tag(text: tag, color: tagTint) }
+                if action == nil, let tag { Tag(text: tag, color: tagTint) }
             }
             .frame(height: 22)
             HStack(alignment: .firstTextBaseline, spacing: 3) {
@@ -141,7 +162,6 @@ private struct Tile<Picture: View>: View {
         .padding(10)
         .frame(maxWidth: .infinity, minHeight: 118, alignment: .topLeading)
         .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Palette.fill))
-        .accessibilityElement(children: .combine)
     }
 }
 
@@ -192,23 +212,18 @@ private struct GPUTile: View {
 
 private struct MemoryTile: View {
     @Environment(AppModel.self) var model
-    @State private var freeing = false
-    @State private var freed: Int64?
+    var open: () -> Void
     var body: some View {
         let m = model.monitor
         let p = m.pressure
         let share = Double(m.memUsed) / Double(max(1, m.memTotal))
-        let caption = freed.map { $0 > 0 ? "Freed \(Fmt.bytes($0)) just now" : model.safeMode ? "Safe mode: nothing was freed" : "Nothing more to free" }
-            ?? (Demo.on ? "in use" : "\(Fmt.bytes(m.memUsed)) of \(Fmt.bytes(m.memTotal)) · \(["normal", "rising", "high"][p.level])")
-        Tile(symbol: "memorychip", title: "Memory", tag: ["Normal", "Rising", "High"][p.level], tagTint: [Palette.ok, Palette.warn, Palette.bad][p.level],
-             value: "\(Int((share * 100).rounded()))", unit: "%", caption: caption,
-             action: (freeing ? "Freeing" : "Free Up", freeing, {
-                 // macOS's purge, which asks for your password; the result is measured, never estimated.
-                 Task { freeing = true; freed = await m.freeMemory(simulate: model.safeMode); freeing = false }
-             })) {
+        let caption = Demo.on ? "in use" : "\(Fmt.bytes(m.memUsed)) of \(Fmt.bytes(m.memTotal)) · \(["normal", "rising", "high"][p.level])"
+        let state = m.memoryReclaim
+        Tile(symbol: "memorychip", title: "Memory", value: "\(Int((share * 100).rounded()))", unit: "%",
+             caption: state.summary ?? caption, action: ("Free Up", state == .running, m.freeMemory), open: open) {
             Spark(values: m.history.map { Double($0.memory.used) / Double(max(1, $0.memory.total)) * 100 }, max: 100, tint: Palette.accent)
         }
-        .help("Free Up releases memory apps no longer use (macOS's purge; it asks for your password) and shows what it actually freed.")
+        .help(state.message ?? Explain.freeUp)
     }
 }
 

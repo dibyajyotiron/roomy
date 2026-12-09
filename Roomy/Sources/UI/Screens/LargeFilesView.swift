@@ -89,9 +89,8 @@ struct LargeFilesView: View {
                     .padding(.horizontal, 28).padding(.bottom, 10)
                 kindChips.padding(.horizontal, 28).padding(.bottom, 10)
                 ScrollView {
-                    LazyVStack(spacing: 0) {
-                        ForEach(Array(files.enumerated()), id: \.element.id) { i, f in
-                            if i > 0 { RowDivider() }
+                    LazyVStack(spacing: 2) {
+                        ForEach(files) { f in
                             row(f).transition(.movingParts.vanish(Palette.accent.opacity(0.5)))
                         }
                     }

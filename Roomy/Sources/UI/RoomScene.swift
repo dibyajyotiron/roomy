@@ -43,6 +43,8 @@ final class RoomScene {
     let scene = SCNScene()
     let cameraNode = SCNNode()
     weak var view: SCNView?
+    // Reuse the Metal renderer when returning from a module, keeping it stopped while offscreen.
+    fileprivate var parkedView: SCNView?
     var reduceMotion = false
 
     /// Scene units per metre (the room was laid out before the scanned assets arrived).
@@ -1273,14 +1275,17 @@ struct RoomSceneView: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(room: room) }
 
     func makeNSView(context: Context) -> SCNView {
-        let v = RoomViewport(frame: .zero, options: [SCNView.Option.preferredRenderingAPI.rawValue: SCNRenderingAPI.metal.rawValue])
-        v.scene = room.scene
+        let v = room.parkedView ?? RoomViewport(frame: .zero, options: [SCNView.Option.preferredRenderingAPI.rawValue: SCNRenderingAPI.metal.rawValue])
+        room.parkedView = nil
+        if v.scene !== room.scene { v.scene = room.scene }
         v.pointOfView = room.cameraNode
         v.rendersContinuously = false
         v.isPlaying = false
         v.allowsCameraControl = false
         v.backgroundColor = .black
-        v.addGestureRecognizer(NSClickGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.click(_:))))
+        let click = NSClickGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.click(_:)))
+        context.coordinator.clickRecognizer = click
+        v.addGestureRecognizer(click)
         room.view = v
         // Draw the room at once on arrival, rather than waiting for something in it to move.
         DispatchQueue.main.async { room.wake(0.4) }
@@ -1294,11 +1299,15 @@ struct RoomSceneView: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ v: SCNView, coordinator: Coordinator) {
+        if let click = coordinator.clickRecognizer { v.removeGestureRecognizer(click) }
         v.isPlaying = false
+        if coordinator.room.view === v { coordinator.room.view = nil }
+        if coordinator.room.parkedView == nil { coordinator.room.parkedView = v }
     }
 
     @MainActor final class Coordinator: NSObject {
         let room: RoomScene
+        weak var clickRecognizer: NSClickGestureRecognizer?
         var onPick: ((String) -> Void)?
         init(room: RoomScene) { self.room = room }
         @objc func click(_ g: NSClickGestureRecognizer) {

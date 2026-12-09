@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import ImageIO
 
 /// A module's icon as a slab of coloured glass: an organic pebble with real thickness, light gathering at its far edge,
 /// a bright rim and a soft highlight, carrying the module's SF Symbol. Point at it and it behaves like liquid: it
@@ -13,6 +14,7 @@ struct LiquidIcon: View {
     @Environment(\.accessibilityReduceMotion) var reduceMotion
     @State private var tilt = CGSize.zero
     @State private var hovering = false
+    @State private var interacted = false
     @State private var bounce = 0
     /// Where the ripple rests, and when the current hover began; the ripple continues from there, never jumping.
     @State private var phase = 0.0
@@ -21,7 +23,7 @@ struct LiquidIcon: View {
     var body: some View {
         let style = LiquidStyle.of(route)
         Group {
-            if interactive {
+            if interactive && !reduceMotion {
                 interactiveIcon(style)
             } else {
                 restingIcon(style)
@@ -31,6 +33,31 @@ struct LiquidIcon: View {
     }
 
     private func interactiveIcon(_ st: LiquidStyle) -> some View {
+        Group {
+            if interacted { animatedIcon(st) }
+            else { restingIcon(st) }
+        }
+        .contentShape(Rectangle())
+        .onContinuousHover { p in
+            switch p {
+            case .active(let pt):
+                if !hovering {
+                    hoverStart = Date()
+                    hovering = true
+                    if interacted { bounce += 1 } else { interacted = true }
+                }
+                let t = CGSize(width: max(-1, min(1, (pt.x / size - 0.5) * 2)), height: max(-1, min(1, (pt.y / size - 0.5) * 2)))
+                withAnimation(.interactiveSpring(response: 0.35, dampingFraction: 0.6)) { tilt = reduceMotion ? .zero : t }
+            case .ended:
+                phase += Date().timeIntervalSince(hoverStart) * 2.4
+                withAnimation(.spring(response: 0.55, dampingFraction: 0.45)) { hovering = false; tilt = .zero }
+            }
+        }
+        .simultaneousGesture(TapGesture().onEnded { if !reduceMotion { bounce += 1 } })
+        .animation(.spring(response: 0.4, dampingFraction: 0.55), value: hovering)
+    }
+
+    private func animatedIcon(_ st: LiquidStyle) -> some View {
         TimelineView(.animation(paused: !hovering || reduceMotion)) { tl in
             if !hovering && phase == 0 {
                 restingIcon(st)
@@ -48,34 +75,33 @@ struct LiquidIcon: View {
             KeyframeTrack(\.y) { SpringKeyframe(0.86, duration: 0.11); SpringKeyframe(1.08, duration: 0.14); SpringKeyframe(0.97, duration: 0.16); SpringKeyframe(1.0, duration: 0.34) }
         }
         .scaleEffect(hovering ? 1.06 : 1)
-        .contentShape(Rectangle())
-        .onContinuousHover { p in
-            switch p {
-            case .active(let pt):
-                if !hovering { hoverStart = Date(); hovering = true; if !reduceMotion { bounce += 1 } }
-                let t = CGSize(width: max(-1, min(1, (pt.x / size - 0.5) * 2)), height: max(-1, min(1, (pt.y / size - 0.5) * 2)))
-                withAnimation(.interactiveSpring(response: 0.35, dampingFraction: 0.6)) { tilt = reduceMotion ? .zero : t }
-            case .ended:
-                phase += Date().timeIntervalSince(hoverStart) * 2.4
-                withAnimation(.spring(response: 0.55, dampingFraction: 0.45)) { hovering = false; tilt = .zero }
-            }
-        }
-        .simultaneousGesture(TapGesture().onEnded { if !reduceMotion { bounce += 1 } })
-        .animation(.spring(response: 0.4, dampingFraction: 0.55), value: hovering)
+        .onAppear { bounce += 1 }
     }
 
     // Small module icons use the same fixed paints in every appearance. Keep one Retina image per
     // route so switching sections doesn't rebuild the glass layers, shadows and glyph masks.
     @MainActor private static var previews: [Route: CGImage] = [:]
     @MainActor static func warmPreviews() async {
-        for route in Route.allCases where previews[route] == nil {
-            do { try await Task.sleep(for: .milliseconds(24)) } catch { return }
-            _ = preview(route)
-        }
+        guard previews.count < Route.allCases.count else { return }
+        let loaded = await Task.detached(priority: .utility) {
+            Route.allCases.compactMap { route in bundledPreview(route).map { (route, $0) } }
+        }.value
+        for (route, image) in loaded { previews[route] = image }
+    }
+
+    private nonisolated static func bundledPreview(_ route: Route) -> CGImage? {
+        guard let url = Bundle.main.url(forResource: route.rawValue, withExtension: "png", subdirectory: "ModuleIcons"),
+              let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        return CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
     }
 
     @MainActor private static func preview(_ route: Route) -> CGImage? {
         if let image = previews[route] { return image }
+        if let image = bundledPreview(route) {
+            previews[route] = image
+            return image
+        }
+        // New module artwork remains available before a bundled preview has been generated.
         let icon = LiquidIcon(route: route, size: 64, interactive: false)
         let renderer = ImageRenderer(content: icon.stillArtwork(LiquidStyle.of(route)).padding(16))
         renderer.scale = 2

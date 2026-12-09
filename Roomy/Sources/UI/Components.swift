@@ -113,17 +113,55 @@ struct ClassTag: View {
 
 // MARK: - Icons and thumbnails
 
+private struct IconRequest: Equatable {
+    let path: String
+    let pixels: Int
+    let dark: Bool
+    var key: NSString { "\(pixels):\(dark):\(path)" as NSString }
+}
+
 private actor IconCache {
     static let shared = IconCache()
-    private let store = NSCache<NSString, NSImage>()
+    private let sources = NSCache<NSString, NSImage>()
+    // NSCache supports concurrent access. A finished bitmap can be used in the first layout.
+    private nonisolated(unsafe) static let bitmaps: NSCache<NSString, CGImage> = {
+        let cache = NSCache<NSString, CGImage>()
+        cache.totalCostLimit = 12 * 1024 * 1024
+        return cache
+    }()
 
-    private init() { store.countLimit = 512 }
+    private init() { sources.countLimit = 256 }
 
-    func icon(_ path: String) -> NSImage? {
+    nonisolated static func cached(_ request: IconRequest) -> CGImage? {
+        bitmaps.object(forKey: request.key)
+    }
+
+    func icon(_ request: IconRequest) -> CGImage? {
         guard !Task.isCancelled else { return nil }
-        if let image = store.object(forKey: path as NSString) { return image }
-        let image = NSWorkspace.shared.icon(forFile: Paths.expand(path))
-        store.setObject(image, forKey: path as NSString)
+        if let image = Self.cached(request) { return image }
+        let (path, pixels, dark) = (request.path, request.pixels, request.dark)
+        let source: NSImage
+        if let cached = sources.object(forKey: path as NSString) {
+            source = cached
+        } else {
+            source = NSWorkspace.shared.icon(forFile: Paths.expand(path))
+            sources.setObject(source, forKey: path as NSString)
+        }
+        // Finder's NSImage can resolve or decode its representation lazily on first draw.
+        // Hand SwiftUI a ready-to-composite bitmap at the actual display resolution.
+        guard let context = CGContext(data: nil, width: pixels, height: pixels, bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+              let appearance = NSAppearance(named: dark ? .darkAqua : .aqua) else { return nil }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+        appearance.performAsCurrentDrawingAppearance {
+            source.draw(in: CGRect(x: 0, y: 0, width: pixels, height: pixels), from: .zero,
+                        operation: .copy, fraction: 1, respectFlipped: false, hints: [.interpolation: NSImageInterpolation.high])
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        guard let image = context.makeImage() else { return nil }
+        Self.bitmaps.setObject(image, forKey: request.key, cost: image.bytesPerRow * image.height)
         return image
     }
 }
@@ -132,20 +170,33 @@ private actor IconCache {
 struct FileIcon: View {
     var path: String
     var size: CGFloat = 28
-    @State private var loaded: (path: String, image: NSImage)?
+    @Environment(\.displayScale) private var scale
+    @Environment(\.colorScheme) private var scheme
+    @State private var loaded: (IconRequest, CGImage)?
 
     var body: some View {
+        let request = IconRequest(path: path, pixels: max(1, Int((size * scale).rounded(.up))), dark: scheme == .dark)
         Group {
-            if let loaded, loaded.path == path {
-                Image(nsImage: loaded.image).resizable().interpolation(.high)
+            if let image = loaded?.0 == request ? loaded?.1 : IconCache.cached(request) {
+                Image(decorative: image, scale: scale).resizable().interpolation(.high)
             } else {
-                Color.clear
+                Color.clear.task(id: request) {
+                    guard let image = await IconCache.shared.icon(request), !Task.isCancelled else { return }
+                    loaded = (request, image)
+                }
             }
         }
         .frame(width: size, height: size)
-        .task(id: path) {
-            guard let image = await IconCache.shared.icon(path), !Task.isCancelled else { return }
-            loaded = (path, image)
+    }
+
+    /// Prime the first visible Finder rows from the previous scan while Checkup is on screen.
+    nonisolated static func warm(folders: [LensNode], apps: [AppRecord], scale: CGFloat, dark: Bool) async {
+        let folders = folders.prefix(12).map { ($0.other || $0.path.hasPrefix("macos:") ? "/System" : $0.path, 22) }
+        let biggest = apps.map { (path: $0.path, bytes: $0.bytes + $0.relatedBytes) }.sorted { $0.bytes > $1.bytes }
+        let appRows = biggest.prefix(12).map { ($0.path, 30) }
+        for (path, points) in folders + appRows {
+            guard !Task.isCancelled else { return }
+            _ = await IconCache.shared.icon(IconRequest(path: path, pixels: Int((CGFloat(points) * scale).rounded(.up)), dark: dark))
         }
     }
 }
@@ -213,19 +264,36 @@ struct ToolBadge: View {
     }
 }
 
-/// The installed app a row names, so held items such as "OrbStack container data" show OrbStack's icon.
-@MainActor
-enum AppIconLookup {
-    static let apps: [(String, String)] = (Paths.children("/Applications") + Paths.children(HOME + "/Applications"))
+/// Resolve the installed application behind a cleanup entry away from row layout.
+private actor AppIconLookup {
+    static let shared = AppIconLookup()
+    private lazy var apps: [(name: String, path: String)] = (Paths.children("/Applications") + Paths.children(HOME + "/Applications"))
         .filter { $0.hasSuffix(".app") }.map { (Paths.name($0).replacingOccurrences(of: ".app", with: "").lowercased(), $0) }
         .sorted { $0.0.count > $1.0.count }
-    static func path(for title: String) -> String? {
-        let t = title.lowercased()
-        return apps.first { $0.0.count > 2 && t.contains($0.0) }?.1
+
+    func path(for titles: [String]) -> String? {
+        for title in titles {
+            let text = title.lowercased()
+            if let app = apps.first(where: { $0.name.count > 2 && text.contains($0.name) }) { return app.path }
+        }
+        return nil
     }
 }
 
-// MARK: - Lists and footer
+struct ManagedItemIcon: View {
+    let titles: [String]
+    @State private var resolved: (titles: [String], path: String)?
+    var body: some View {
+        Group {
+            if let resolved, resolved.titles == titles { FileIcon(path: resolved.path, size: 36) }
+            else { Image(systemName: "gearshape.2.fill").font(.system(size: 20)).foregroundStyle(Palette.ink3) }
+        }
+        .task(id: titles) {
+            let path = await AppIconLookup.shared.path(for: titles)
+            if !Task.isCancelled { resolved = path.map { (titles, $0) } }
+        }
+    }
+}
 
 /// Build result rows as they enter the scroll viewport, including their Finder icons.
 struct ListCard<Content: View>: View {

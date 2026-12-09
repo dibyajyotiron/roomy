@@ -5,6 +5,12 @@ import SwiftUI
 /// running app depends on, and those say why.
 struct DiskMapView: View {
     @Environment(AppModel.self) var model
+    var body: some View { DiskMapFolder(root: model.snap.lens) }
+}
+
+private struct DiskMapFolder: View {
+    let root: LensNode?
+    @Environment(AppModel.self) private var model
     @Environment(\.windowSize) var ws
     @State private var stack: [LensNode] = []
     @State private var kids: [LensNode] = []
@@ -13,7 +19,14 @@ struct DiskMapView: View {
     @State private var hover: LensNode?
     @State private var picked: [String: LensNode] = [:]
     @State private var loading = false
+    @State private var checksPending = true
     @State private var confirm = false
+
+    init(root: LensNode?) {
+        self.root = root
+        _stack = State(initialValue: root.map { [$0] } ?? [])
+        _kids = State(initialValue: root?.children ?? [])
+    }
 
     var node: LensNode? { stack.last }
     var visible: [LensNode] { kids.filter { $0.bytes > 0 } }
@@ -21,7 +34,7 @@ struct DiskMapView: View {
     var body: some View {
         VStack(spacing: 0) {
             ScreenHeader(title: "Disk Map", subtitle: "Point at a bubble to see what it is. Click a folder to open it, and pick what you no longer need.")
-            if model.snap.lens == nil { NotScannedYet(); Spacer() } else {
+            if root == nil { NotScannedYet(); Spacer() } else {
                 path.padding(.horizontal, 28).padding(.bottom, 10)
                 HStack(alignment: .top, spacing: 18) {
                     list.frame(minWidth: ws.compact ? 260 : 320, idealWidth: ws.compact ? 280 : 360, maxWidth: 400)
@@ -37,8 +50,8 @@ struct DiskMapView: View {
                           note: items.isEmpty ? "Select items in the list, or right-click a bubble" : "Everything goes to the Trash, so you can put it back") { confirm = true }
             }
         }
-        .task(id: model.snap.lens?.bytes) {
-            if let root = model.snap.lens { await load(stack.count <= 1 ? [root] : stack) }
+        .task(id: root) {
+            if let root { await load(stack.count <= 1 ? [root] : stack) }
         }
         .confirmationDialog("Move \(picked.count) item\(picked.count == 1 ? "" : "s") to the Trash?", isPresented: $confirm) {
             Button("Move to Trash", role: .destructive) {
@@ -63,12 +76,27 @@ struct DiskMapView: View {
         guard let n = s.last else { return }
         let request = UUID()
         loadID = request
-        stack = s; hover = nil
-        loading = true
-        kids = []
-        let children = n.path == "/" && n.other ? DiskMapEngine.macOSParts(of: n, storage: model.snap.storage) : await model.lensChildren(n)
+        stack = s
+        hover = nil
+        checksPending = true
+        lockReasons = [:]
+        let children: [LensNode]
+        if let cached = n.children, !cached.isEmpty {
+            children = cached
+        } else {
+            loading = true
+            kids = []
+            if n.path == "/" && n.other {
+                let storage = model.snap.storage
+                children = await Task.detached { DiskMapEngine.macOSParts(of: n, storage: storage) }.value
+            } else {
+                children = await model.lensChildren(n)
+            }
+        }
         guard loadID == request, !Task.isCancelled else { return }
-        // File identity checks touch the disk. Resolve them once per folder before enabling selection.
+        kids = children
+        loading = false
+        // Show measured sizes immediately. Selection waits for the filesystem checks.
         let reasons = await Task.detached(priority: .userInitiated) {
             var result: [String: String] = [:]
             for child in children { result[child.id] = Self.lockReason(child) }
@@ -76,8 +104,7 @@ struct DiskMapView: View {
         }.value
         guard loadID == request, !Task.isCancelled else { return }
         lockReasons = reasons
-        kids = children
-        loading = false
+        checksPending = false
     }
 
     func canOpen(_ n: LensNode) -> Bool { n.isDir && !n.other || (n.path == "/" && n.other) }
@@ -90,7 +117,9 @@ struct DiskMapView: View {
     func back() { Task { await load(Array(stack.dropLast())) } }
 
     /// Why an item can't be picked, or nil when it can.
-    func lock(_ n: LensNode) -> String? { lockReasons[n.id] }
+    func lock(_ n: LensNode) -> String? {
+        checksPending ? "Checking whether this item can be moved…" : lockReasons[n.id]
+    }
 
     nonisolated private static func lockReason(_ n: LensNode) -> String? {
         if n.other { return n.path == "/" ? "macOS manages all of this. Open it to see the parts." : n.name == "Smaller items" ? "Many small items together. Open the folder to choose among them." : "macOS manages this." }
@@ -160,9 +189,8 @@ struct DiskMapView: View {
     var list: some View {
         let mx = max(1, visible.map(\.bytes).max() ?? 1)
         return ScrollView {
-            LazyVStack(spacing: 0) {
-                ForEach(Array(visible.enumerated()), id: \.element.id) { i, k in
-                    if i > 0 { RowDivider().padding(.leading, 46) }
+            LazyVStack(spacing: 2) {
+                ForEach(visible) { k in
                     LensRow(node: k, share: Double(k.bytes) / Double(mx), lock: lock(k), canOpen: canOpen(k), picked: picked[k.id] != nil,
                             highlighted: hover?.id == k.id, toggle: { toggle(k) }, open: { open(k) })
                         .onHover { h in hover = h ? k : (hover?.id == k.id ? nil : hover) }

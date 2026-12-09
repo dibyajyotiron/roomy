@@ -20,6 +20,23 @@ struct SecurityChecks {
                    && controlled["MOLE_SKIP_PROTECTION"] == nil && controlled["GIT_CONFIG_COUNT"] == nil,
                    "Child environment must discard execution and safety overrides")
         try expect(controlled["PATH"] == Shell.searchPath && Shell.which("bash") == "/bin/bash", "System executables must win PATH resolution")
+
+        let before = "Pages free: 12.\nPages purgeable: 6.\nFile-backed pages: 100."
+        let after = "Pages free: 10.\nPages purgeable: 4.\nFile-backed pages: 80."
+        let page = Int64(vm_kernel_page_size)
+        func reclaim(_ first: String, _ last: String, status: Int32 = 0) -> MemoryReclaim {
+            MemoryReclaim.outcome(for: .init(output: "\(first)\nROOMY_AFTER_PURGE\n\(last)\n", status: status))
+        }
+        try expect(reclaim(before, after) == .measured(cacheReleased: 22 * page, freeChange: -2 * page),
+                   "Report the measured cache reduction even when free RAM falls")
+        try expect(reclaim(after, before) == .measured(cacheReleased: 0, freeChange: 2 * page),
+                   "A rise in free RAM alone must not count as released cache")
+        try expect(reclaim(before, before) == .measured(cacheReleased: 0, freeChange: 0), "An unchanged cache releases zero bytes")
+        try expect(reclaim(before, "") == .unmeasured, "Missing readings must not claim a measured result")
+        try expect(reclaim(before, after, status: 1) == .failed, "A failed purge must not claim a measured result")
+        try expect(MemoryReclaim.outcome(for: .init(output: "ROOMY_CANCELLED\n", status: 0)) == .cancelled,
+                   "Cancelling authorization must not claim a purge")
+
         let startupMarker = root.appendingPathComponent("startup-ran")
         try Data("/usr/bin/touch '\(startupMarker.path)'\n".utf8).write(to: root.appendingPathComponent("startup"))
         _ = await Shell.run("/bin/bash", ["-c", "true"], environment: controlled)

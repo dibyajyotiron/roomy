@@ -81,10 +81,16 @@ fi
 (cd "$POWSRC" && $SWIFTC -module-cache-path "$OUT/module-cache" -O -parse-as-library -module-name Pow -emit-library -static -emit-module -emit-module-path "$MODS/Pow.swiftmodule" \
   -o "$MODS/libPow.a" $(find . -name "*.swift"))
 
+# Resolve known SwiftUI generic types at build time to avoid decoding long type names on first navigation.
+UI_OPT="$OPT"
+if [ "$OPT" = "-O" ]; then
+  UI_OPT="$OPT -whole-module-optimization -Xfrontend -disable-concrete-type-metadata-mangled-name-accessors -Xfrontend -prespecialize-generic-metadata"
+fi
+
 echo "› Roomy"
 APP="$OUT/$APP_NAME.app"
 rm -rf "$APP" && mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-$SWIFTC -module-cache-path "$OUT/module-cache" $OPT -parse-as-library -module-name Roomy -I "$MODS" -L "$MODS" -lMoleCore -lPow \
+$SWIFTC -module-cache-path "$OUT/module-cache" $UI_OPT -parse-as-library -module-name Roomy -I "$MODS" -L "$MODS" -lMoleCore -lPow \
   -F "$ROOT/Vendor/Sparkle" -framework Sparkle -Xlinker -rpath -Xlinker @executable_path/../Frameworks \
   -o "$APP/Contents/MacOS/Roomy" $(find Roomy/Sources -name "*.swift")
 # Sparkle (MIT), for Roomy's own updates. Roomy isn't sandboxed, so its XPC services aren't included.
@@ -133,6 +139,7 @@ done
 iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
 # The Living Room: CC0 models, textures and lighting from Poly Haven (see Roomy/Resources/Room/CREDITS.md).
 ditto Roomy/Resources/Room "$APP/Contents/Resources/Room"
+ditto Roomy/Resources/ModuleIcons "$APP/Contents/Resources/ModuleIcons"
 # Mole, bundled: Roomy cleans with Mole (GPL-3.0), so it ships the tested copy it was built against and needs no
 # separate install. Taken from Homebrew's Mole on the build machine; its entry script is pointed at its own libexec.
 MOLE_HOME=${MOLE_HOME:-$(brew --prefix mole 2>/dev/null || true)}   # CI sets MOLE_HOME (scripts/fetch-mole.sh)

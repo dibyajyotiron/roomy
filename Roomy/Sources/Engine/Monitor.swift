@@ -41,7 +41,6 @@ final class Monitor {
     var cpu: Double { sample.cpu }
     var memTotal: Int64 { sample.memory.total }
     var memUsed: Int64 { sample.memory.used }
-    var memAvailable: Int64 { max(0, memTotal - memUsed) }
     var wired: Int64 { sample.memory.wired }
     var compressed: Int64 { sample.memory.compressed }
     /// macOS's own pressure level, as Activity Monitor colours it.
@@ -212,17 +211,14 @@ final class Monitor {
         return apps.values.sorted { $0.mem > $1.mem }.prefix(30).map { var x = $0; x.cpu = (x.cpu * 10).rounded() / 10; return x }
     }
 
-    /// Releases inactive memory with macOS's `purge`, which needs an administrator password.
-    /// Returns the measured change in available memory, never an estimate.
-    func freeMemory(simulate: Bool) async -> Int64 {
-        let before = memAvailable
-        if simulate {
-            try? await Task.sleep(for: .seconds(1.2))
-            return 0
-        }
-        _ = await Shell.run("/usr/bin/osascript", ["-e", "do shell script \"/usr/sbin/purge\" with administrator privileges"], timeout: 120)
-        await tick()
-        return max(0, memAvailable - before)
+    private(set) var memoryReclaim: MemoryReclaim = .idle
+
+    /// The action belongs to the monitor so dismissing the menu or changing screens keeps the result.
+    func freeMemory() {
+        guard memoryReclaim != .running else { return }
+        guard !Demo.on else { memoryReclaim = .demo; return }
+        memoryReclaim = .running
+        Task { memoryReclaim = await MemoryReclaim.release() }
     }
 
     /// Quits a process: politely for apps (they can save), with SIGTERM for others. `force` uses SIGKILL.

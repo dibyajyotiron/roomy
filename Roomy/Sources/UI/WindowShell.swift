@@ -113,6 +113,8 @@ struct AreaGround: View {
             Image(nsImage: Grain.tile).resizable(resizingMode: .tile)
                 .opacity(scheme == .dark ? 0.05 : 0.035).blendMode(.overlay).allowsHitTesting(false)
         }
+        // The mesh and grain are static together. Composite them once below the animated controls.
+        .drawingGroup(opaque: true)
         .transaction { $0.animation = nil }
         .ignoresSafeArea()
     }

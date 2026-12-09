@@ -6,6 +6,7 @@ struct UninstallerView: View {
     @Environment(\.windowSize) var ws
     @State private var selected: String?
     @State private var query = ""
+    @FocusState private var searching: Bool
     @State private var sort = 0
     @State private var loading = false
     @State private var confirm = false
@@ -24,16 +25,29 @@ struct UninstallerView: View {
 
     var body: some View {
         let sorted = apps
-        let current = selected.flatMap { path in model.snap.apps.first { $0.path == path } } ?? sorted.first
+        let current = selected.flatMap { path in sorted.first { $0.path == path } } ?? sorted.first
         return VStack(spacing: 0) {
             ScreenHeader(title: "Uninstaller", subtitle: "Remove an app with everything it left in your Library. Apple apps can't be removed.", value: model.snap.apps.isEmpty ? nil : "\(model.snap.apps.count)", valueCaption: "apps")
             if model.snap.apps.isEmpty { NotScannedYet(); Spacer() } else {
                 HStack(alignment: .top, spacing: 14) {
                     VStack(spacing: 8) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                            TextField("Search apps", text: $query).textFieldStyle(.plain)
+                                .focused($searching).accessibilityLabel("Search apps")
+                            if !query.isEmpty {
+                                Button { query = ""; searching = true } label: { Image(systemName: "xmark.circle.fill") }
+                                    .buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("Clear search")
+                            }
+                        }
+                        .padding(.horizontal, 8).frame(height: 27).glass(7)
                         Picker("Sort", selection: $sort) { Text("Size").tag(0); Text("Last used").tag(1); Text("Name").tag(2) }
                             .pickerStyle(.segmented).labelsHidden()
                         ScrollView {
                             LazyVStack(spacing: 2) {
+                                if sorted.isEmpty {
+                                    Text("No matching apps").font(.callout).foregroundStyle(.secondary).padding()
+                                }
                                 ForEach(sorted) { a in appRow(a, selected: current?.path == a.path) }
                             }
                         }
@@ -44,7 +58,10 @@ struct UninstallerView: View {
                 .padding(.horizontal, 28).padding(.bottom, 20)
             }
         }
-        .searchable(text: $query, placement: .toolbar, prompt: "Search apps")
+        .background {
+            Button("Find apps") { searching = true }
+                .keyboardShortcut("f").frame(width: 0, height: 0).opacity(0).accessibilityHidden(true)
+        }
         .task(id: current?.path) {
             guard let a = current, !a.previewedByMole, !a.apple else { return }
             loading = true

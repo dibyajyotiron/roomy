@@ -22,14 +22,28 @@ struct BubbleField: View {
         GeometryReader { geo in
             let hue = Ground.hue(.files, model.theme)
             TimelineView(.animation(paused: !running)) { tl in
-                let _ = advance(tl.date)
+                let _ = advance(tl.date, in: geo.size)
+                let bubbles = sim.bodies, hovered = sim.hovered, selectionTint = Palette.accent
                 ZStack {
                     ZStack(alignment: .topLeading) {
-                        ForEach(sim.bodies, id: \.id) { b in
-                            LensSphere(r: b.targetR, hue: hue, hot: sim.hovered == b.id, picked: picked.contains(b.id))
-                                .scaleEffect(b.r / b.targetR).position(b.p)
+                        Canvas(rendersAsynchronously: true) { context, _ in
+                            guard let glass = context.resolveSymbol(id: 0) else { return }
+                            for b in bubbles {
+                                let radius = b.r
+                                let frame = CGRect(x: b.p.x - radius, y: b.p.y - radius, width: 2 * radius, height: 2 * radius)
+                                // The symbol includes its shadow, with a quarter-diameter of space around the sphere.
+                                context.draw(glass, in: frame.insetBy(dx: -radius / 2, dy: -radius / 2))
+                                if hovered == b.id {
+                                    context.fill(Path(ellipseIn: frame), with: .color(.white.opacity(0.08)))
+                                }
+                                if picked.contains(b.id) {
+                                    context.stroke(Path(ellipseIn: frame.insetBy(dx: -3, dy: -3)), with: .color(selectionTint), lineWidth: 2.5)
+                                }
+                            }
+                        } symbols: {
+                            LensSphere(r: 96, hue: hue).padding(48).tag(0)
                         }
-                        ForEach(sim.bodies, id: \.id) { b in
+                        ForEach(bubbles, id: \.id) { b in
                             BubbleLabel(r: b.targetR, n: b.node)
                                 .scaleEffect(b.r / b.targetR).position(b.p)
                         }
@@ -38,7 +52,7 @@ struct BubbleField: View {
                 }
                 .allowsHitTesting(false)
             }
-            .onChange(of: items, initial: true) { sync(in: geo.size) }
+            .onChange(of: items) { sync(in: geo.size) }
             .onChange(of: geo.size) { sync(in: geo.size) }
             .onChange(of: reduceMotion) { wake() }
             .contentShape(Rectangle())
@@ -94,7 +108,9 @@ struct BubbleField: View {
     func wake() { sim.wake(); running = true }
 
     /// Brings the simulation up to date for this frame, and lets the timeline rest once nothing moves.
-    func advance(_ now: Date) {
+    func advance(_ now: Date, in size: CGSize) {
+        // The timeline owns this reference. Pack before drawing its first frame, as soon as geometry is available.
+        if sim.size == .zero { sim.sync(items, in: size, snap: true) }
         if running && !sim.step(now, still: reduceMotion) {
             DispatchQueue.main.async { if !sim.moving { running = false } }
         }
@@ -112,8 +128,6 @@ struct BubbleField: View {
 struct LensSphere: View {
     var r: CGFloat
     var hue: Hue
-    var hot: Bool
-    var picked: Bool
     @Environment(\.colorScheme) var scheme
     var body: some View {
         let a = hue, dark = scheme == .dark
@@ -125,7 +139,7 @@ struct LensSphere: View {
             ], center: UnitPoint(x: 0.5, y: 0.42), startRadius: 0, endRadius: r))
             // light gathering in the lower rim, as it does in a glass ball
             Circle().strokeBorder(LinearGradient(stops: [.init(color: .white.opacity(0.0), location: 0.35),
-                                                         .init(color: a.color(sat: 0.35, bri: 1).opacity(hot ? 1 : 0.8), location: 1)],
+                                                         .init(color: a.color(sat: 0.35, bri: 1).opacity(0.8), location: 1)],
                                                  startPoint: .top, endPoint: .bottom), lineWidth: max(1.5, r * 0.06))
                 .blur(radius: max(1, r * 0.035))
             Circle().strokeBorder(.white.opacity(dark ? 0.22 : 0.5), lineWidth: 0.8)
@@ -133,10 +147,7 @@ struct LensSphere: View {
                 .offset(y: -r * 0.6)
         }
         .frame(width: r * 2, height: r * 2)
-        .brightness(hot ? 0.06 : 0)
         .shadow(color: a.color(sat: 1, bri: 0.4).opacity(dark ? 0.5 : 0.18), radius: r * 0.18, y: r * 0.1)
-        .overlay(Circle().strokeBorder(Palette.accent, lineWidth: 2.5).padding(-4).opacity(picked ? 1 : 0))
-        .animation(.easeOut(duration: 0.18), value: hot)
     }
 }
 
@@ -217,7 +228,10 @@ final class BubbleSim {
     }
 
     func sync(_ items: [LensNode], in size: CGSize, snap: Bool) {
+        guard size.width > 0, size.height > 0 else { return }
         let placed = CirclePack.layout(items, grandkids: [:], in: size)
+        // The first map is fully sized and hit-testable on its first frame. Only subsequent changes need a spring.
+        let snap = snap || bodies.isEmpty
         let old = Dictionary(bodies.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let mid = CGPoint(x: size.width / 2, y: size.height / 2)
         bodies = placed.map { pl in
@@ -226,9 +240,9 @@ final class BubbleSim {
                 if snap { b.p = pl.center; b.r = pl.r * 0.9 }
                 return b
             }
-            // New bubbles start small, a little towards the middle, and push each other out as they grow.
+            if snap { return Body(id: pl.id, node: pl.node, p: pl.center, r: pl.r * 0.9, target: pl.center, targetR: pl.r * 0.9) }
             let start = CGPoint(x: pl.center.x + (mid.x - pl.center.x) * 0.3 + .random(in: -6...6), y: pl.center.y + (mid.y - pl.center.y) * 0.3 + .random(in: -6...6))
-            return Body(id: pl.id, node: pl.node, p: snap ? pl.center : start, r: snap ? pl.r * 0.9 : 1, target: pl.center, targetR: pl.r * 0.9)
+            return Body(id: pl.id, node: pl.node, p: start, r: 1, target: pl.center, targetR: pl.r * 0.9)
         }
         self.size = size
         previousPositions = bodies.map(\.p)

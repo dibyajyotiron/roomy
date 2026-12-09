@@ -14,12 +14,8 @@ struct ItemRow: View {
     var toggle: () -> Void = {}
 
     var defaultIcon: AnyView {
-        if path.hasPrefix("docker:"), let app = AppIconLookup.path(for: "docker") ?? AppIconLookup.path(for: "orbstack") {
-            return AnyView(FileIcon(path: app, size: 36))
-        }
-        if path.hasPrefix("mole:"), let app = AppIconLookup.path(for: title) { return AnyView(FileIcon(path: app, size: 36)) }
         if path.hasPrefix("docker:") || path.hasPrefix("mole:") {
-            return AnyView(Image(systemName: "gearshape.2.fill").font(.system(size: 20)).foregroundStyle(Palette.ink3))
+            return AnyView(ManagedItemIcon(titles: path.hasPrefix("docker:") ? ["docker", "orbstack"] : [title]))
         }
         return AnyView(FileIcon(path: path, size: 36))
     }
@@ -378,8 +374,12 @@ struct TrashCard: View {
     }
 
     func measure() async {
-        count = Paths.children(Self.trash).filter { Paths.name($0) != ".DS_Store" }.count
-        bytes = await diskSizes([Self.trash])[Self.trash] ?? 0
+        let trash = Self.trash
+        let measurement = await Task.detached(priority: .utility) {
+            (Paths.children(trash).filter { Paths.name($0) != ".DS_Store" }.count, diskSize(trash))
+        }.value
+        guard !Task.isCancelled else { return }
+        (count, bytes) = measurement
         model.snap.trashBytes = bytes
     }
 

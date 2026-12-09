@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.8
+
+- Free Up Memory in Activity and the menu bar releases cached RAM after macOS authorization. Your apps stay open. Roomy shows how much cache it released, and Activity also shows how much free RAM rose or fell.
+- Activity widgets have even padding on all four sides. The Memory view brings the RAM breakdown and app list together, with search and Quit in the process list.
+- Navigation loads module icons ahead of time. Disk Map, Trash, Duplicates, and Similar Photos do more of their file work in the background.
+- Press Command-F in Uninstaller to search your apps.
+
 ## 0.2.7
 
 - The violet Checkup button now extends below the window, with a transparent surround. Fullscreen Checkup fills the top edge.

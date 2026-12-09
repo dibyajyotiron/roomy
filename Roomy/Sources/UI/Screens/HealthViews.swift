@@ -106,7 +106,7 @@ struct MaintenanceView: View {
                                 .padding(16).frame(maxWidth: .infinity, alignment: .leading).glass(14)
                             }
                         }
-                        Text("Freeing memory isn't listed: its effect can't be measured here. Use Free Up Memory in Activity or the menu bar, which show the measured change.")
+                        Text("To release cached RAM, use Free Up Memory in Activity or the menu bar.")
                             .font(.system(size: 12)).foregroundStyle(Palette.ink3)
                     }
                     .padding(.horizontal, 28).padding(.bottom, 20)

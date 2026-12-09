@@ -26,6 +26,8 @@ targets:
       - path: Resources/Assets.xcassets
       - path: Resources/Room
         type: folder
+      - path: Resources/ModuleIcons
+        type: folder
     dependencies:
       - package: MoleCore
       - package: Pow
@@ -39,8 +41,8 @@ targets:
       path: Resources/Info.plist
       properties:
         CFBundleDisplayName: Roomy
-        CFBundleShortVersionString: "0.2.7"
-        CFBundleVersion: "207"
+        CFBundleShortVersionString: "0.2.8"
+        CFBundleVersion: "208"
         LSMinimumSystemVersion: "26.0"
         LSApplicationCategoryType: public.app-category.utilities
         NSHumanReadableCopyright: "GPL-3.0. Cleans with Mole (GPL-3.0)."
@@ -52,6 +54,10 @@ targets:
         SUVerifyUpdateBeforeExtraction: true
         SUEnableSystemProfiling: false
     settings:
+      configs:
+        Release:
+          SWIFT_COMPILATION_MODE: wholemodule
+          OTHER_SWIFT_FLAGS: "$(inherited) -Xfrontend -disable-concrete-type-metadata-mangled-name-accessors -Xfrontend -prespecialize-generic-metadata"
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.roomy.Roomy
         PRODUCT_NAME: Roomy

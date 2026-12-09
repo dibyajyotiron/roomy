@@ -5,6 +5,7 @@ struct DuplicatesView: View {
     @Environment(AppModel.self) var model
     @State private var preview: URL?
     @State private var initialized = false
+    @State private var modified: [String: Date] = [:]
 
     var selected: [(String, Int64)] {
         model.snap.duplicates.flatMap { g in g.files.dropFirst().filter { model.selection.contains("dup:" + $0) }.map { ($0, g.bytes) } }
@@ -35,7 +36,7 @@ struct DuplicatesView: View {
                                             Text(Paths.short(f)).font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(1).truncationMode(.middle)
                                         }
                                         Spacer()
-                                        Text(Fmt.ago(Paths.mtime(f))).font(.system(size: 12)).foregroundStyle(Palette.ink3)
+                                        Text(modified[f].map { Fmt.ago($0) } ?? "—").font(.system(size: 12)).foregroundStyle(Palette.ink3)
                                         Button { preview = URL(fileURLWithPath: f) } label: { Image(systemName: "eye") }.buttonStyle(.borderless)
                                         Text(i == 0 ? "" : Fmt.bytes(g.bytes)).font(.system(size: 13, weight: .semibold)).monospacedDigit().frame(minWidth: 70, alignment: .trailing)
                                     }
@@ -62,7 +63,15 @@ struct DuplicatesView: View {
         .onAppear {
             guard !initialized else { return }
             initialized = true
-            for g in model.snap.duplicates { for f in g.files.dropFirst() { model.selection.insert("dup:" + f) } }
+            model.selection.formUnion(groups.flatMap { $0.files.dropFirst().map { "dup:" + $0 } })
+        }
+        .task(id: groups) {
+            let dates = await Task.detached(priority: .utility) {
+                var dates: [String: Date] = [:]
+                for group in groups { for path in group.files { dates[path] = Paths.mtime(path) } }
+                return dates
+            }.value
+            if !Task.isCancelled { modified = dates }
         }
     }
 }
@@ -70,6 +79,7 @@ struct DuplicatesView: View {
 struct PhotosView: View {
     @Environment(AppModel.self) var model
     @State private var preview: URL?
+    @State private var sizes: [String: Int64] = [:]
     var selected: [String] { model.snap.photos.flatMap(\.files).filter { model.selection.contains("photo:" + $0) } }
 
     var body: some View {
@@ -80,10 +90,10 @@ struct PhotosView: View {
             else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(Array(model.snap.photos.enumerated()), id: \.offset) { gi, g in
+                        ForEach(model.snap.photos.enumerated(), id: \.element.id) { gi, g in
                             SectionLabel(title: "Group \(gi + 1) · \(g.files.count) similar")
                             ScrollView(.horizontal, showsIndicators: false) {
-                                HStack(spacing: 10) {
+                                LazyHStack(spacing: 10) {
                                     ForEach(g.files, id: \.self) { f in
                                         let on = model.selection.contains("photo:" + f)
                                         VStack(alignment: .leading, spacing: 5) {
@@ -93,7 +103,7 @@ struct PhotosView: View {
                                                 .onTapGesture { model.toggle("photo:" + f) }
                                                 .onTapGesture(count: 2) { preview = URL(fileURLWithPath: f) }
                                             Text(Paths.name(f)).font(.system(size: 11)).lineLimit(1).frame(width: 150, alignment: .leading)
-                                            Text(Fmt.bytes(fileBytes(f)))
+                                            Text(Fmt.bytes(sizes[f]))
                                                 .font(.system(size: 10)).foregroundStyle(Palette.ink3)
                                         }
                                     }
@@ -103,10 +113,11 @@ struct PhotosView: View {
                     }
                     .padding(.horizontal, 28).padding(.bottom, 20)
                 }
-                FooterBar(bytes: selected.reduce(0) { $0 + fileBytes($1) }, count: selected.count, label: "Move to Trash", note: "Double-click a photo to look at it full size") {
+                FooterBar(bytes: selected.reduce(0) { $0 + (sizes[$1] ?? 0) }, count: selected.count, label: "Move to Trash", note: "Double-click a photo to look at it full size") {
                     let s = selected
                     Task {
-                        await model.clean("Similar Photos", targets: s.map { Actions.Target(path: $0, bytes: fileBytes($0)) }) {
+                        let targets = await Task.detached { s.map { Actions.Target(path: $0, bytes: fileBytes($0)) } }.value
+                        await model.clean("Similar Photos", targets: targets) {
                             let gone = Set(s)
                             for i in model.snap.photos.indices { model.snap.photos[i].files.removeAll { gone.contains($0) } }
                             model.snap.photos.removeAll { $0.files.count < 2 }
@@ -117,6 +128,15 @@ struct PhotosView: View {
             }
         }
         .quickLookPreview($preview)
+        .task(id: model.snap.photos) {
+            let groups = model.snap.photos
+            let measured = await Task.detached(priority: .utility) {
+                var result: [String: Int64] = [:]
+                for group in groups { for path in group.files { result[path] = fileBytes(path) } }
+                return result
+            }.value
+            if !Task.isCancelled { sizes = measured }
+        }
     }
 }
 

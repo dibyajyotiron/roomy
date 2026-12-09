@@ -34,6 +34,7 @@
 		5CE73F226562AE5D51BDA219 /* Shell.swift in Sources */ = {isa = PBXBuildFile; fileRef = F3C299D067E39993CB974347 /* Shell.swift */; };
 		5D299F93869986DC84BCDC6D /* MenuBarPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B766AC1A7BA2C7059787BF4 /* MenuBarPanel.swift */; };
 		5D539ACACA074C40B56329AE /* Orb.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1BD9DFDBD502DD5C880ED2B1 /* Orb.swift */; };
+		5FDF41AA206BAC1F144EEE19 /* MemoryReclaim.swift in Sources */ = {isa = PBXBuildFile; fileRef = B99B26B8531B1B30F167E162 /* MemoryReclaim.swift */; };
 		6033125E4F30513017F1702F /* AppUpdater.swift in Sources */ = {isa = PBXBuildFile; fileRef = 544DD1B5293C376DF2DE215E /* AppUpdater.swift */; };
 		63D1143C2C9DB169FD5422CB /* Art.swift in Sources */ = {isa = PBXBuildFile; fileRef = D31B6DD3DC4E6D7004D55A81 /* Art.swift */; };
 		64BF2315C10213A7F83676C9 /* AppModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94DCA8518D8072A085FBF278 /* AppModel.swift */; };
@@ -67,6 +68,7 @@
 		EAD66FB5735216876DE9440C /* CodeIdentity.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8BB4C56568DD1D2F0A7D9390 /* CodeIdentity.swift */; };
 		EC7BC28808E0857FF31699FB /* Cleanup.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8F0DFF890DE610E2D55427DF /* Cleanup.swift */; };
 		ED562FBF5C732985DA0543EA /* CleanupViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 375FDEEF3ABF4DBF097A8CC7 /* CleanupViews.swift */; };
+		EE6EA728167DE09A556002D6 /* ModuleIcons in Resources */ = {isa = PBXBuildFile; fileRef = F75077693E594D81AB9D7006 /* ModuleIcons */; };
 		F1DE578F5993F2E4B1691027 /* WindowSize.swift in Sources */ = {isa = PBXBuildFile; fileRef = 79183F0C7E4FEC1207F72D58 /* WindowSize.swift */; };
 		F7CE40A6F38420171C405531 /* ModuleStage.swift in Sources */ = {isa = PBXBuildFile; fileRef = FEF228DBE4DFD3070935FC35 /* ModuleStage.swift */; };
 		F7E00B243FB70A06C888B109 /* FanInstallation.swift in Sources */ = {isa = PBXBuildFile; fileRef = F43F4FD8548E690E66359325 /* FanInstallation.swift */; };
@@ -163,6 +165,7 @@
 		AAC4FF5E267F7404E5A3A5D6 /* Extras.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Extras.swift; sourceTree = "<group>"; };
 		B6F4183C667F4CB05B8E0491 /* Activity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Activity.swift; sourceTree = "<group>"; };
 		B920D478E6621E4349B3D2A2 /* SMC.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SMC.swift; sourceTree = "<group>"; };
+		B99B26B8531B1B30F167E162 /* MemoryReclaim.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MemoryReclaim.swift; sourceTree = "<group>"; };
 		BCB9F7E44002951CAC81B974 /* Storage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Storage.swift; sourceTree = "<group>"; };
 		BDEEECA74E72B4B0C7FD1DD6 /* MoleTrashGuard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MoleTrashGuard.swift; sourceTree = "<group>"; };
 		C95EEBBED50D007DABC0C3D1 /* WindowShell.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowShell.swift; sourceTree = "<group>"; };
@@ -175,6 +178,7 @@
 		F0438432292CC7DD0C05A912 /* LargeFilesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LargeFilesView.swift; sourceTree = "<group>"; };
 		F3C299D067E39993CB974347 /* Shell.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shell.swift; sourceTree = "<group>"; };
 		F43F4FD8548E690E66359325 /* FanInstallation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FanInstallation.swift; sourceTree = "<group>"; };
+		F75077693E594D81AB9D7006 /* ModuleIcons */ = {isa = PBXFileReference; lastKnownFileType = folder; name = ModuleIcons; path = Resources/ModuleIcons; sourceTree = SOURCE_ROOT; };
 		FDCA85911A940742F63F6B0D /* Roomy.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Roomy.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		FEF228DBE4DFD3070935FC35 /* ModuleStage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModuleStage.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -258,6 +262,7 @@
 			isa = PBXGroup;
 			children = (
 				2CE77D02590CEF7783950846 /* Assets.xcassets */,
+				F75077693E594D81AB9D7006 /* ModuleIcons */,
 				CE9D582F1F65F736808B305C /* Room */,
 			);
 			path = Resources;
@@ -328,6 +333,7 @@
 				F43F4FD8548E690E66359325 /* FanInstallation.swift */,
 				38FF40D8BF21D2D756293EF3 /* Fans.swift */,
 				634863A08C2CA3270E4CBF15 /* MemoryAdvice.swift */,
+				B99B26B8531B1B30F167E162 /* MemoryReclaim.swift */,
 				24757D855E1C761BA41DE997 /* Mole.swift */,
 				DA7BF10C3DDB4CAE02AB89CB /* MoleCheck.swift */,
 				BDEEECA74E72B4B0C7FD1DD6 /* MoleTrashGuard.swift */,
@@ -443,6 +449,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				5450FE0B9844B3849C1FBF39 /* Assets.xcassets in Resources */,
+				EE6EA728167DE09A556002D6 /* ModuleIcons in Resources */,
 				65E721CEC00F5460EE7A6706 /* Room in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -494,6 +501,7 @@
 				851C44A421B119492B3DE83C /* LargeFilesView.swift in Sources */,
 				46086B068CA8C287485DB198 /* LiquidIcon.swift in Sources */,
 				117C432D1F1BC163833DB728 /* MemoryAdvice.swift in Sources */,
+				5FDF41AA206BAC1F144EEE19 /* MemoryReclaim.swift in Sources */,
 				5D299F93869986DC84BCDC6D /* MenuBarPanel.swift in Sources */,
 				D74B42539767DC88967EA858 /* Models.swift in Sources */,
 				F7CE40A6F38420171C405531 /* ModuleStage.swift in Sources */,
@@ -730,9 +738,11 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
+				OTHER_SWIFT_FLAGS = "$(inherited) -Xfrontend -disable-concrete-type-metadata-mangled-name-accessors -Xfrontend -prespecialize-generic-metadata";
 				PRODUCT_BUNDLE_IDENTIFIER = app.roomy.Roomy;
 				PRODUCT_NAME = Roomy;
 				SDKROOT = macosx;
+				SWIFT_COMPILATION_MODE = wholemodule;
 			};
 			name = Release;
 		};

@@ -4,6 +4,8 @@ import AppKit
 struct RootView: View {
     @Environment(AppModel.self) var model
     @Environment(\.openWindow) var openWindow
+    @Environment(\.displayScale) private var displayScale
+    @Environment(\.colorScheme) private var scheme
 
     @State private var orb = OrbState()
     @State private var fullScreen = false
@@ -41,7 +43,11 @@ struct RootView: View {
                 .frame(height: OrbButton.clearance)
         }
         .onAppear { model.openMainWindow = { [openWindow] in openWindow(id: "main") } }
-        .task { await LiquidIcon.warmPreviews() }
+        .task(priority: .utility) {
+            await LiquidIcon.warmPreviews()
+            await FileIcon.warm(folders: model.snap.lens?.children ?? [], apps: model.snap.apps,
+                                scale: displayScale, dark: scheme == .dark)
+        }
     }
 
     @ViewBuilder var content: some View {
@@ -71,19 +77,40 @@ struct RootView: View {
             }
             IconRail().padding(.leading, 9).padding(.top, 64).padding(.bottom, 14)
         }
-        .onAppear { syncOrb() }
-        .onChange(of: orbKey) { syncOrb() }
+        .background { ModuleOrbSync(orb: orb) }
         .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
         .overlay(alignment: model.route == .care ? .top : .bottom) { ToastView() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in model.refreshAccess() }
         .toolbar {
             ToolbarSpacer(.flexible)
-            // The orb scans; once it has turned into the screen's clean-up action, Scan Again lives up here.
-            if AppModel.scanPart(for: model.route) != nil, model.route != .care, model.footer?.route == model.route {
-                ToolbarItem { RescanButton(route: model.route) }
-            }
+            ToolbarItem(id: "module-rescan") { ModuleRescanControl() }
+                .sharedBackgroundVisibility(.hidden)
         }
+    }
+}
 
+private struct ModuleRescanControl: View {
+    @Environment(AppModel.self) private var model
+    var body: some View {
+        let route = model.route
+        let visible = route != .care && AppModel.scanPart(for: route) != nil && model.footer?.route == route
+        // Keep the native toolbar item's control and intrinsic size across navigation and footer registration.
+        RescanButton(route: route)
+            .buttonStyle(.glass)
+            .disabled(!visible)
+            .allowsHitTesting(visible)
+            .accessibilityHidden(!visible)
+            .opacity(visible ? 1 : 0)
+    }
+}
+
+private struct ModuleOrbSync: View {
+    @Environment(AppModel.self) private var model
+    let orb: OrbState
+
+    var body: some View {
+        Color.clear.frame(width: 0, height: 0)
+            .onChange(of: orbKey, initial: true) { syncOrb() }
     }
 
     /// Everything the orb shows on a module screen, so it updates only when one of these changes.
@@ -153,36 +180,34 @@ struct RescanButton: View {
 struct Detail: View {
     var route: Route
     var body: some View {
-        ModuleStage(route: route) { screen }
+        ModuleStage(route: route) { screen.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top) }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 
-    @ViewBuilder var screen: some View {
-        Group {
-            switch route {
-            case .care: CheckupView()
-            case .systemJunk, .userCache, .developer, .mail, .trash, .systemData: CategoryScreen(route: route)
-            case .artifacts: ArtifactsView()
-            case .aiCare: AICareView()
-            case .uninstaller: UninstallerView()
-            case .updates: UpdatesView()
-            case .leftovers: LeftoversView()
-            case .startup: StartupView()
-            case .slimming: SlimmingView()
-            case .lens: AdvancedGate(kind: .lens) { DiskMapView() }
-            case .large: AdvancedGate(kind: .large) { LargeFilesView() }
-            case .dups: DuplicatesView()
-            case .photos: PhotosView()
-            case .installers: InstallersView()
-            case .protection: ProtectionView()
-            case .status: ActivityView()
-            case .maintenance: MaintenanceView()
-            case .history: HistoryView()
-            case .storage: StorageView()
-            case .settings: SettingsView()
-            }
+    // Each destination has its own view graph. Resolve only its metadata on the first visit.
+    private var screen: AnyView {
+        switch route {
+        case .care: AnyView(CheckupView())
+        case .systemJunk, .userCache, .developer, .mail, .trash, .systemData: AnyView(CategoryScreen(route: route))
+        case .artifacts: AnyView(ArtifactsView())
+        case .aiCare: AnyView(AICareView())
+        case .uninstaller: AnyView(UninstallerView())
+        case .updates: AnyView(UpdatesView())
+        case .leftovers: AnyView(LeftoversView())
+        case .startup: AnyView(StartupView())
+        case .slimming: AnyView(SlimmingView())
+        case .lens: AnyView(AdvancedGate(kind: .lens) { DiskMapView() })
+        case .large: AnyView(AdvancedGate(kind: .large) { LargeFilesView() })
+        case .dups: AnyView(DuplicatesView())
+        case .photos: AnyView(PhotosView())
+        case .installers: AnyView(InstallersView())
+        case .protection: AnyView(ProtectionView())
+        case .status: AnyView(ActivityView())
+        case .maintenance: AnyView(MaintenanceView())
+        case .history: AnyView(HistoryView())
+        case .storage: AnyView(StorageView())
+        case .settings: AnyView(SettingsView())
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 }
 
